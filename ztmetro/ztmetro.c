@@ -4138,6 +4138,21 @@ static void hap(struct zt_server *server, enum hap_kind kind, enum hap_group gro
 		if (now_ms() - server->haptic_scan_ms < 3000) {
 			return;
 		}
+		/* Looked for again only when /dev/input has changed: each look
+		 * opens every input device, 130 ms on the tablet (which has no
+		 * rumble), and a tap more than 3 s after the last stalled its
+		 * frame by that much (a column's close mark: the owner,
+		 * 2026-11-28, "close animation is a bit jagged") */
+		static struct timespec seen;
+		struct stat st;
+		if (stat("/dev/input", &st) == 0 && st.st_mtim.tv_sec == seen.tv_sec &&
+				st.st_mtim.tv_nsec == seen.tv_nsec) {
+			server->haptic_scan_ms = now_ms();
+			return;
+		}
+		if (stat("/dev/input", &st) == 0) {
+			seen = st.st_mtim;
+		}
 		haptics_init(server);
 		if (server->haptic_fd < 0) {
 			return;
@@ -7222,6 +7237,13 @@ static double scroll_max(struct zt_server *server, bool list) {
 	if (!list && start_land(server)) {
 		/* landscape Start scrolls across */
 		double max = server->start_w - land_start_w(server);
+		if (desk_on(server)) {
+			/* Desktop Mode: as far as its tiles reach past its own
+			 * column, at whatever width the divider gives it (start_w
+			 * is never less than the whole area: half as wide, it
+			 * scrolled by the other half with nothing there) */
+			max = server->arrow_x + ROUND + 24 - land_start_w(server);
+		}
 		return max > 0 ? max : 0;
 	}
 	double max = (list ? server->list_h : server->start_h) - visible;
@@ -10754,6 +10776,9 @@ static double app_draw_fit(struct zt_server *server, struct zt_toplevel *topleve
 static void osk_show(struct zt_server *server, bool visible) {
 	if (visible && server->width == 0) {
 		return;
+	}
+	if (visible && desk_on(server)) {
+		visible = false;	/* Desktop Mode: the hardware keyboard only, never this (the owner, 2026-11-28) */
 	}
 	if (visible != server->osk_visible) {
 		wlr_log(WLR_INFO, "keyboard %s%s", visible ? "shown" : "hidden",
@@ -23775,14 +23800,16 @@ static void render_frame(struct zt_server *server) {
 	if (server->sensorhub_fail_screen && server->sensorhub_fail_layer.tex) {
 		layer_draw(server, &server->sensorhub_fail_layer, 0, 0, 1.0f);
 	}
+	desk_alttab_draw(server);	/* desk: Alt+Tab's cover-flow, over the whole screen but the strip */
 	/* the nav bar stays on top: the panel comes down behind it */
 	if (!server->sensorhub_fail_screen && !(retro_on(server) && server->locked)) {
-		if (server->nav_clear) {
+		if (server->nav_clear || (desk_on(server) && (g_at_open || g_at_t > 0.0005f))) {
+			/* (desk: the strip of apps stays over Alt+Tab, frosted, the
+			 * owner 2026-11-28; its frost what was under it before) */
 			bar_back_mix(server, 1, scan.hit[1], frosted[1], diffuse, false);
 		}
 		nav_bar_draw(server, bar_angle);	/* (its buttons turned in place when turned) */
 	}
-	desk_alttab_draw(server);	/* desk: Alt+Tab's cover-flow, over the whole screen */
 	/* the daemon's tree under the logo: over the nav bar's plain strip (it
 	 * reaches lower than the bar's top, as the daemon drew it), under the
 	 * lock that slides down over the splash */

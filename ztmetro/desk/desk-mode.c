@@ -32,6 +32,7 @@ static int g_desk_strip_len;
  * larger: an icon turned toward the screen's middle is a wall of a tunnel
  * the screen looks down. Upright (z = 0 throughout), nothing changes. */
 static float desk_strip_slant(struct zt_server *server);
+static struct zt_toplevel *desk_strip_front_app(struct zt_server *server);
 
 static void desk_tunnel(float m[16], float vx, float vy) {
 	float p[16];
@@ -140,7 +141,7 @@ static void desk_strip_sync(struct zt_server *server) {
 					 * never came, and Start's tiles had no wallpaper) */
 		}
 		snap(server, &g_desk_strip_slant[k],
-			(t && t == server->shown) || k == server->desk_strip_hover ? 0.0f : rest);
+			(t && t == desk_strip_front_app(server)) || k == server->desk_strip_hover ? 0.0f : rest);
 	}
 }
 
@@ -186,29 +187,40 @@ static float desk_strip_slant(struct zt_server *server) {
 /* each icon faces forward under the pointer and for the app in front (the
  * owner, 2026-11-28: the active one simply not turned), the others turned
  * as walls of the tunnel; turning as a pressed tile comes back up */
+/* the app the strip shows facing forward: the one in front, or, while
+ * Alt+Tab's cover-flow is up, the card chosen on it (the owner, 2026-11-28) */
+static struct zt_toplevel *desk_strip_front_app(struct zt_server *server) {
+	if (g_at_open && server->cf_n > 0) {
+		int i = (int)lroundf(server->cf_x);
+		i = i < 0 ? 0 : i >= server->cf_n ? server->cf_n - 1 : i;
+		return server->cf_cards[i];
+	}
+	return server->shown;
+}
+
 static void desk_strip_hover_set(struct zt_server *server, int hover) {
 	float rest = desk_strip_slant(server);
 	int n = desk_strip_n(server);
 	if (!g_desk_strip_slant_set) {
 		for (int i = 0; i < MAX_CARDS; i++) {
-			bool fwd = i == hover || (i < n && g_desk_strip[i] == server->shown);
+			bool fwd = i == hover || (i < n && g_desk_strip[i] == desk_strip_front_app(server));
 			g_desk_strip_slant[i] = fwd ? 0.0f : rest;
 		}
 		g_desk_strip_slant_set = true;
-		g_desk_strip_front = server->shown;
+		g_desk_strip_front = desk_strip_front_app(server);
 	}
-	if (hover == server->desk_strip_hover && g_desk_strip_front == server->shown) {
+	if (hover == server->desk_strip_hover && g_desk_strip_front == desk_strip_front_app(server)) {
 		return;
 	}
 	for (int i = 0; i < MAX_CARDS; i++) {
-		bool fwd = i == hover || (i < n && g_desk_strip[i] == server->shown);
+		bool fwd = i == hover || (i < n && g_desk_strip[i] == desk_strip_front_app(server));
 		float to = fwd ? 0.0f : rest;
 		if (anim_target(server, &g_desk_strip_slant[i]) != to) {
 			animate_wplog(server, &g_desk_strip_slant[i], to, DESK_TURN_MS, 0, DESK_TURN_LOG);
 		}
 	}
 	server->desk_strip_hover = hover;
-	g_desk_strip_front = server->shown;
+	g_desk_strip_front = desk_strip_front_app(server);
 	damage(server);
 }
 

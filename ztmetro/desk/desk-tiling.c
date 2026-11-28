@@ -37,29 +37,139 @@ static float desk_col_full(struct zt_server *server) {
 /* the width a full column is "minimised" to by a double-click */
 #define DESK_COL_HALF		0.5f
 
+/* ---- a column closing up ---------------------------------------------------
+ *
+ * A column that goes (closed by its mark, by the switcher, or its app gone
+ * by itself) is taken out of the desktop at once. Its window goes as an
+ * app closing on the home key goes (the owner, 2026-11-28: "there is no
+ * closing animation"): it swings back about its left edge to TURN_IN_DEG,
+ * fading, over APP_OUT_MS on the reversed curve, drawn from the last
+ * buffer it showed (the ghost: the client's buffer held, as its app may
+ * be gone by then). Then the gap left where it was closes up over
+ * DESK_SCROLL_MS on the columns' own curve while the strip scrolls to
+ * what is focused after it: the two on one clock and one ease, so what is
+ * right of it slides over as one motion and nothing jumps (the owner:
+ * "close animation is a bit jagged": the window stayed until its app had
+ * quit, then its column vanished in one frame). */
+static int g_gap_ws = -1;	/* the desktop with a gap closing, -1 none */
+static int g_gap_at;		/* before which column (n: before Start) */
+static float g_gap_k;		/* 1 the column's whole width .. 0 closed (animated) */
+static double g_gap_w0;	/* points: the column and its divider */
+static double g_gap_sw0;	/* Start's width before (the gap at its left) */
+static bool g_gap_final;	/* (the layout as it will be: scroll targets) */
+static uint32_t g_desk_scroll_delay;	/* (desk_rescroll: after the ghost's swing) */
+/* the ghost: the closed window's last buffer, swinging out */
+static struct wlr_client_buffer *g_ghost_cb;
+static float g_ghost_t;	/* 0 .. 1 swung out (animated) */
+static double g_ghost_ox, g_ghost_oy, g_ghost_sw, g_ghost_sh, g_ghost_fit, g_ghost_dx, g_ghost_cw;
+
+static double desk_gap_of(struct zt_server *server, struct desk_ws *ws, int c) {
+	if (g_gap_ws < 0 || g_gap_final || ws != &server->desk_ws[g_gap_ws] || g_gap_at > c) {
+		return 0;
+	}
+	return g_gap_w0 * g_gap_k;
+}
+
+static void desk_ghost_drop(void) {
+	if (g_ghost_cb) {
+		wlr_buffer_unlock(&g_ghost_cb->base);
+		g_ghost_cb = NULL;
+	}
+}
+
+static void desk_gap_end(struct zt_server *server) {
+	if (g_gap_ws < 0) {
+		return;
+	}
+	anim_stop(server, &g_gap_k);
+	anim_stop(server, &g_ghost_t);
+	g_gap_k = 0;
+	g_gap_ws = -1;
+	desk_ghost_drop();
+	damage(server);
+}
+
+static double desk_fit(struct zt_server *server, struct zt_toplevel *t, double colw, double *dx);
+
+/* the window's last buffer held for its swing out, as it is drawn in its column */
+static void desk_ghost_take(struct zt_server *server, struct zt_toplevel *t, double colw) {
+	desk_ghost_drop();
+	struct wlr_surface *surface = t->xdg_toplevel->base->surface;
+	if (!t->mapped || !surface || !surface->buffer || !surface->buffer->texture) {
+		return;
+	}
+	g_ghost_cb = surface->buffer;
+	wlr_buffer_lock(&g_ghost_cb->base);
+	app_origin(t, &g_ghost_ox, &g_ghost_oy);
+	g_ghost_sw = surface->current.width;
+	g_ghost_sh = surface->current.height;
+	g_ghost_fit = desk_fit(server, t, colw, &g_ghost_dx);
+	g_ghost_cw = colw;
+}
+
+/* The motions of `v` set off on the same clock as `ref`'s: the gap's and
+ * the scroll's, made a few ms apart (show_toplevel between), started a
+ * frame apart, and what should stand still lurched 69 points and back */
+static void desk_anim_start_as(struct zt_server *server, float *ref, float *v) {
+	uint32_t start = 0;
+	bool have = false;
+	for (int i = 0; i < MAX_ANIMS; i++) {
+		struct zt_anim *a = &server->anims[i];
+		if (a->active && a->value == ref && !a->queued) {
+			start = a->start;
+			have = true;
+		}
+	}
+	for (int i = 0; have && i < MAX_ANIMS; i++) {
+		struct zt_anim *a = &server->anims[i];
+		if (a->active && a->value == v && !a->queued) {
+			a->start = start;
+		}
+	}
+}
+
+static void desk_gap_begin(struct zt_server *server, int wi, int at, double w0, double sw0) {
+	desk_gap_end(server);
+	g_gap_ws = wi;
+	g_gap_at = at;
+	g_gap_w0 = w0;
+	g_gap_sw0 = sw0;
+	g_gap_k = 1.0f;
+	g_ghost_t = 0.0f;
+	animate_rev(server, &g_ghost_t, 1.0f, APP_OUT_MS, 0);	/* (as the home key's close) */
+	/* then the gap, as desk_rescroll: one curve, one clock */
+	animate(server, &g_gap_k, 0.0f, DESK_SCROLL_MS, APP_OUT_MS, false);
+}
+
 /* a column's width, points */
 static double desk_colw(struct zt_server *server, struct desk_ws *ws, int c) {
-	return ws->col_w[c] * area_w(server);
+	/* (a scroll's target: the width it is going to) */
+	return (g_gap_final ? anim_target(server, &ws->col_w[c]) : ws->col_w[c]) * area_w(server);
 }
 /* where column c starts in the strip, unscrolled, from area_x (c == n: Start) */
 static double desk_col_x0(struct zt_server *server, struct desk_ws *ws, int c) {
-	double x = 0;
+	double x = desk_gap_of(server, ws, c);
 	for (int i = 0; i < c && i < ws->n; i++) {
 		x += desk_colw(server, ws, i) + DESK_DIV_THIN;
 	}
 	return x;
 }
 static double desk_ws_start_w(struct zt_server *server, struct desk_ws *ws) {
-	if (ws->n <= 0) {
-		return area_w(server);
+	double w = area_w(server);
+	if (ws->n > 0) {
+		w = area_w(server) - desk_colw(server, ws, ws->n - 1) - DESK_DIV_THIN;
+		w = w < CF_START_MIN ? CF_START_MIN : w;
 	}
-	double w = area_w(server) - desk_colw(server, ws, ws->n - 1) - DESK_DIV_THIN;
-	return w < CF_START_MIN ? CF_START_MIN : w;
+	if (g_gap_ws >= 0 && !g_gap_final && ws == &server->desk_ws[g_gap_ws] && g_gap_at == ws->n) {
+		w += (g_gap_sw0 - w) * g_gap_k;	/* (the last column closing: Start grows with the gap) */
+	}
+	return w;
 }
 /* the scroll that puts the focused column wholly on the screen: the last
  * app or Start focused, the last app and Start together (as far as they
  * fit); one further left, at the area's left edge */
 static float desk_scroll_for(struct zt_server *server, struct desk_ws *ws) {
+	g_gap_final = true;	/* (where it ends: the gap closed) */
 	double total = desk_col_x0(server, ws, ws->n) + desk_ws_start_w(server, ws);
 	double max = total - area_w(server);
 	max = max < 0 ? 0 : max;
@@ -69,6 +179,7 @@ static float desk_scroll_for(struct zt_server *server, struct desk_ws *ws) {
 	} else {
 		to = desk_col_x0(server, ws, ws->focus);
 	}
+	g_gap_final = false;
 	return (float)(to < 0 ? 0 : to > max ? max : to);
 }
 static void desk_rescroll(struct zt_server *server, struct desk_ws *ws, bool at_once) {
@@ -79,7 +190,7 @@ static void desk_rescroll(struct zt_server *server, struct desk_ws *ws, bool at_
 		ws->scroll_x = to;
 		damage(server);
 	} else if (anim_target(server, &ws->scroll_x) != to) {
-		animate(server, &ws->scroll_x, to, DESK_SCROLL_MS, 0, false);
+		animate(server, &ws->scroll_x, to, DESK_SCROLL_MS, g_desk_scroll_delay, false);
 	}
 }
 
@@ -106,6 +217,7 @@ static void desk_fix(struct zt_server *server) {
 	bool moved = false;
 	for (int w = server->desk_n - 2; w >= 0; w--) {
 		if (server->desk_ws[w].n == 0 && w != server->desk_cur) {
+			desk_gap_end(server);	/* (the desktops move under it) */
 			for (int k = 0; k < server->desk_n; k++) {
 				anim_stop(server, &server->desk_ws[k].scroll_x);
 			}
@@ -127,6 +239,9 @@ static void desk_fix(struct zt_server *server) {
 	/* (and two empty ones at the bottom: the lower goes, if not shown) */
 	while (server->desk_n >= 2 && server->desk_ws[server->desk_n - 1].n == 0 &&
 			server->desk_ws[server->desk_n - 2].n == 0 && server->desk_cur != server->desk_n - 1) {
+		if (g_gap_ws == server->desk_n - 1) {
+			desk_gap_end(server);
+		}
 		server->desk_n--;
 		memset(&server->desk_ws[server->desk_n], 0, sizeof(server->desk_ws[0]));
 		moved = true;
@@ -147,13 +262,34 @@ static void desk_fix(struct zt_server *server) {
 }
 
 /* Start in front on this desktop: no app has the keyboard */
+/* columns whose width is moving: told their new size when it stops */
+static struct zt_toplevel *g_cw_conf[DESK_MAX_COLS];
+
 static void desk_focus_start(struct zt_server *server) {
 	struct desk_ws *ws = &server->desk_ws[server->desk_cur];
 	ws->focus = ws->n;
+	/* Start in front beside a full column takes half the screen: the
+	 * column goes to half as the strip scrolls (the owner, 2026-11-28),
+	 * on the columns' motion; the app told its new size when it is there */
+	int c = ws->n - 1;
+	if (c >= 0 && anim_target(server, &ws->col_w[c]) >= desk_col_full(server) - 0.01f) {
+		ws->col_w_saved[c] = anim_target(server, &ws->col_w[c]);
+		animate(server, &ws->col_w[c], DESK_COL_HALF, DESK_SCROLL_MS, g_desk_scroll_delay, false);
+		for (int k = 0; k < DESK_MAX_COLS; k++) {
+			if (!g_cw_conf[k] || g_cw_conf[k] == ws->col[c]) {
+				g_cw_conf[k] = ws->col[c];
+				break;
+			}
+		}
+		wlr_log(WLR_INFO, "desk: Start beside a full column: '%s' to half", app_name(ws->col[c]));
+	}
 	wlr_seat_keyboard_notify_clear_focus(server->seat);
 	text_inputs_focus(server, NULL);
 	osk_show(server, false);
 	desk_rescroll(server, ws, false);
+	if (c >= 0) {
+		desk_anim_start_as(server, &ws->scroll_x, &ws->col_w[c]);	/* (one clock) */
+	}
 	wlr_log(WLR_INFO, "desk: focus Start on desktop %d", server->desk_cur);
 	damage(server);
 }
@@ -223,17 +359,22 @@ static void desk_tiling_show(struct zt_server *server, struct zt_toplevel *t) {
 	damage(server);
 }
 
-static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t) {
-	int wi, ci;
-	if (!desk_find(server, t, &wi, &ci)) {
-		return;
-	}
+/* Column ci of desktop wi out of it: the focus to the column on its left,
+ * or Start if it was the first; a gap left closing up where it was */
+static void desk_col_remove(struct zt_server *server, int wi, int ci) {
 	struct desk_ws *ws = &server->desk_ws[wi];
+	double colw = desk_colw(server, ws, ci), sw0 = desk_ws_start_w(server, ws);
+	double w0 = colw + DESK_DIV_THIN + desk_gap_of(server, ws, ci) - desk_gap_of(server, ws, ci - 1);
+	desk_ghost_take(server, ws->col[ci], colw);
+	for (int c = 0; c < ws->n; c++) {
+		if (animating(server, &ws->col_w[c])) {
+			snap(server, &ws->col_w[c], anim_target(server, &ws->col_w[c]));	/* (the slots move under it) */
+		}
+	}
 	memmove(&ws->col[ci], &ws->col[ci + 1], (size_t)(ws->n - 1 - ci) * sizeof(ws->col[0]));
 	memmove(&ws->col_w[ci], &ws->col_w[ci + 1], (size_t)(ws->n - 1 - ci) * sizeof(ws->col_w[0]));
 	memmove(&ws->col_w_saved[ci], &ws->col_w_saved[ci + 1], (size_t)(ws->n - 1 - ci) * sizeof(ws->col_w_saved[0]));
 	ws->n--;
-	/* the focus to the column on its left, or Start if it was the first */
 	if (ws->focus > ci || (ws->focus == ci && ci > 0)) {
 		ws->focus--;
 	} else if (ws->focus == ci) {
@@ -245,9 +386,26 @@ static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t) 
 	if (server->desk_div_hover >= ws->n) {
 		server->desk_div_hover = -1;
 	}
+	desk_gap_begin(server, wi, ci, w0, sw0);
+}
+
+static void desk_snap_drop(struct zt_toplevel *t);
+
+static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t) {
+	int wi, ci;
+	if (!desk_find(server, t, &wi, &ci)) {
+		desk_snap_drop(t);	/* (its held picture let go: the window is going) */
+		return;	/* (closed by its mark: out of its desktop already) */
+	}
+	desk_col_remove(server, wi, ci);
+	desk_snap_drop(t);
 	wlr_log(WLR_INFO, "desk: column gone %s from %d on desktop %d", app_name(t), ci, wi);
+	g_desk_scroll_delay = APP_OUT_MS;
 	desk_fix(server);
-	desk_rescroll(server, &server->desk_ws[wi < server->desk_n ? wi : server->desk_cur], false);
+	struct desk_ws *sw = &server->desk_ws[wi < server->desk_n ? wi : server->desk_cur];
+	desk_rescroll(server, sw, false);
+	g_desk_scroll_delay = 0;
+	desk_anim_start_as(server, &g_gap_k, &sw->scroll_x);
 	damage(server);
 }
 
@@ -360,7 +518,9 @@ static double desk_start_w(struct zt_server *server) {
 /* how much smaller a column's app is drawn, and how far right, as app_draw_fit for its column */
 static double desk_fit(struct zt_server *server, struct zt_toplevel *t, double colw, double *dx) {
 	struct wlr_box *g = &t->xdg_toplevel->base->geometry;
-	double fit = g->width > colw ? colw / g->width : 1.0;
+	/* (wider than its column, as when its column narrows before it has
+	 * redrawn: shown at its size and cut at the column, never shrunk) */
+	double fit = 1.0;
 	*dx = 0;
 	if ((t->rot_pending || t->conf_orient != server->orient || g->width > colw + 1) &&
 			g->width > 0 && g->height > 0) {
@@ -492,6 +652,33 @@ static void desk_close_hover(struct zt_server *server, double vx, double vy) {
 }
 
 /* A pointer press (view x, y) on a close mark: its app closed. */
+/* Column cc closed: out of the desktop at once, its window fading in the
+ * gap closing up where it was, its app ended when the gap has closed
+ * (desk_gap_end); what is focused after it in front now */
+static void desk_close_col(struct zt_server *server, int wi, int cc) {
+	struct desk_ws *ws = &server->desk_ws[wi];
+	struct zt_toplevel *t = ws->col[cc];
+	if (!t) {
+		return;
+	}
+	g_desk_scroll_delay = APP_OUT_MS;	/* (the columns move after its swing) */
+	desk_col_remove(server, wi, cc);
+	if (server->shown == t) {
+		/* (the column on its left in front, or Start) */
+		show_toplevel(server, ws->focus < ws->n ? ws->col[ws->focus] : NULL);
+	}
+	desk_fix(server);
+	struct desk_ws *sw = &server->desk_ws[wi < server->desk_n ? wi : server->desk_cur];
+	desk_rescroll(server, sw, false);
+	g_desk_scroll_delay = 0;
+	desk_anim_start_as(server, &g_gap_k, &sw->scroll_x);
+	for (int c = 0; c < sw->n; c++) {
+		desk_anim_start_as(server, &g_gap_k, &sw->col_w[c]);
+	}
+	card_close(server, t);	/* (ended now: its swing is drawn from its last buffer) */
+	damage(server);
+}
+
 static bool desk_close_click(struct zt_server *server, double x, double y) {
 	if (!desk_on(server) || fabsf(server->desk_y - (float)server->desk_cur) > 0.02f) {
 		return false;
@@ -503,7 +690,7 @@ static bool desk_close_click(struct zt_server *server, double x, double y) {
 	}
 	wlr_log(WLR_INFO, "desk: close mark '%s'", app_name(ws->col[cc]));
 	hap(server, HAP_TAP, HG_NAV);
-	card_close(server, ws->col[cc]);
+	desk_close_col(server, server->desk_cur, cc);
 	g_desk_close_col = -1;	/* (the next motion finds what is under it now) */
 	g_desk_close_on = false;
 	for (int i = 0; i < DESK_MAX_COLS; i++) {
@@ -551,6 +738,7 @@ static bool desk_touch_begin(struct zt_server *server, struct touch_point *p, do
 	if (c >= 0) {
 		p->role = ROLE_DESK_DIV;
 		p->index = c;
+		anim_stop(server, &ws->col_w[c]);	/* (the finger has it now) */
 		p->scroll0 = ws->col_w[c];
 		animate(server, &server->desk_div_w[c], DESK_DIV_W, DESK_DIV_MS, 0, false);
 		return true;
@@ -670,6 +858,15 @@ static bool desk_touch_end(struct zt_server *server, struct touch_point *p, uint
 /* the control pipe: "desk switch N", "desk move DY", "desk focus DX", "desk hover VX VY", "desk state" */
 static bool desk_ctl_tiling(struct zt_server *server, const char *line) {
 	int n;
+	if (!strcmp(line, "desk close")) {
+		/* the focused column, as its close mark does */
+		struct desk_ws *ws = &server->desk_ws[server->desk_cur];
+		if (desk_on(server) && ws->focus < ws->n) {
+			wlr_log(WLR_INFO, "desk: close '%s' (ctl)", app_name(ws->col[ws->focus]));
+			desk_close_col(server, server->desk_cur, ws->focus);
+		}
+		return true;
+	}
 	if (sscanf(line, "desk switch %d", &n) == 1) {
 		desk_switch(server, n);
 		return true;

@@ -163,11 +163,240 @@ static void desk_pass_end(struct zt_server *server, int dk) {
 	desk_pass_ws = -1;
 }
 
+/* ---- a column's last picture --------------------------------------------
+ *
+ * Each column's window as it was last shown: the client buffers of its
+ * surfaces (the window and its subsurfaces), held. An app out of sight
+ * (scrolled off, on another desktop, under Alt+Tab) gets no frame
+ * callbacks, and Firefox, given them again, showed black until it had
+ * painted (the owner, 2026-11-28: "when switching to firefox from recents,
+ * it opens firefox in a black screen before it loads the ui"). Back in
+ * sight after DESK_SNAP_AWAY_MS, it is shown from this picture until its
+ * surfaces have changed twice (it has painted again) or LAUNCH_HOLD_MS
+ * has gone by, as the launch flip holds its picture (lf_ready). */
+#define DESK_SNAP_N		8
+#define DESK_SNAP_SLOTS		16
+#define DESK_SNAP_AWAY_MS	250
+struct desk_snap_e {
+	struct wlr_client_buffer *cb;
+	int sx, sy, w, h;
+	float u0, v0, u, v;
+};
+struct desk_snap {
+	struct zt_toplevel *t;
+	int n;
+	struct desk_snap_e e[DESK_SNAP_N];
+	uint32_t seen_frame, away_ms, hold_ms;
+	bool hold;
+	int changes;
+	struct wlr_client_buffer *last[DESK_SNAP_N];	/* (while held: what it shows now) */
+	int last_n;
+};
+static struct desk_snap g_snap[DESK_SNAP_SLOTS];
+static uint32_t g_snap_frame;
+
+static struct desk_snap *desk_snap_of(struct zt_toplevel *t, bool make) {
+	struct desk_snap *free_s = NULL;
+	for (int i = 0; i < DESK_SNAP_SLOTS; i++) {
+		if (g_snap[i].t == t) {
+			return &g_snap[i];
+		}
+		if (!g_snap[i].t && !free_s) {
+			free_s = &g_snap[i];
+		}
+	}
+	if (make && free_s) {
+		memset(free_s, 0, sizeof(*free_s));
+		free_s->t = t;
+		free_s->seen_frame = g_snap_frame;
+	}
+	return make ? free_s : NULL;
+}
+
+static void desk_snap_release(struct desk_snap *sn) {
+	for (int i = 0; i < sn->n; i++) {
+		if (sn->e[i].cb) {
+			wlr_buffer_unlock(&sn->e[i].cb->base);
+		}
+	}
+	sn->n = 0;
+}
+
+/* (the window gone: its picture let go) */
+static void desk_snap_drop(struct zt_toplevel *t) {
+	struct desk_snap *sn = desk_snap_of(t, false);
+	if (sn) {
+		desk_snap_release(sn);
+		sn->t = NULL;
+	}
+}
+
+struct desk_snap_walk {
+	struct desk_snap_e e[DESK_SNAP_N];
+	int n;
+};
+
+static void desk_snap_walk(struct wlr_surface *surface, int sx, int sy, void *data) {
+	struct desk_snap_walk *w = data;
+	if (w->n >= DESK_SNAP_N || !surface->buffer || !surface->buffer->texture) {
+		return;
+	}
+	struct desk_snap_e *e = &w->e[w->n++];
+	struct wlr_fbox src;
+	wlr_surface_get_buffer_source_box(surface, &src);
+	e->cb = surface->buffer;
+	e->sx = sx;
+	e->sy = sy;
+	e->w = surface->current.width;
+	e->h = surface->current.height;
+	e->u0 = e->v0 = 0.0f;
+	e->u = e->v = 1.0f;
+	if (surface->current.buffer_width > 0 && surface->current.buffer_height > 0) {
+		e->u0 = (float)(src.x / surface->current.buffer_width);
+		e->v0 = (float)(src.y / surface->current.buffer_height);
+		e->u = (float)(src.width / surface->current.buffer_width);
+		e->v = (float)(src.height / surface->current.buffer_height);
+	}
+}
+
+/* what it shows now, held (the new locked before the old let go) */
+static void desk_snap_take(struct desk_snap *sn, struct zt_toplevel *t) {
+	struct desk_snap_walk w = { .n = 0 };
+	wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, desk_snap_walk, &w);
+	bool same = w.n == sn->n;
+	for (int i = 0; same && i < w.n; i++) {
+		same = w.e[i].cb == sn->e[i].cb && w.e[i].sx == sn->e[i].sx && w.e[i].sy == sn->e[i].sy &&
+			w.e[i].w == sn->e[i].w && w.e[i].h == sn->e[i].h;
+	}
+	if (same) {
+		return;
+	}
+	for (int i = 0; i < w.n; i++) {
+		wlr_buffer_lock(&w.e[i].cb->base);
+	}
+	desk_snap_release(sn);
+	memcpy(sn->e, w.e, sizeof(w.e));
+	sn->n = w.n;
+}
+
+/* its picture, drawn as draw_app_surface draws the live surfaces */
+static void desk_snap_draw(struct zt_server *server, const struct desk_snap *sn, const struct app_draw *d,
+		const float *pre) {
+	for (int i = 0; i < sn->n; i++) {
+		const struct desk_snap_e *e = &sn->e[i];
+		if (!e->cb || !e->cb->texture || !wlr_texture_is_gles2(e->cb->texture)) {
+			continue;
+		}
+		struct wlr_gles2_texture_attribs attribs;
+		wlr_gles2_texture_get_attribs(e->cb->texture, &attribs);
+		float m[16];
+		if (pre) {
+			memcpy(m, pre, sizeof(m));
+		} else {
+			mat_identity(m);
+		}
+		mat_translate(m, d->x, d->y);
+		mat_scale(m, (float)d->fit * d->scale, (float)d->fit * d->scale);
+		mat_translate(m, (float)(d->ox + e->sx), (float)(d->oy - STATUS_H + e->sy));
+		mat_scale(m, (float)e->w, (float)e->h);
+		server->uv_off[0] = e->u0;
+		server->uv_off[1] = e->v0;
+		bool aa = server->quad_aa;
+		server->quad_aa = aa && e->sx == 0 && e->sy == 0;
+		quad(server, attribs.target, attribs.tex, m, d->alpha, false, !attribs.has_alpha, e->u, e->v);
+		server->quad_aa = aa;
+		server->uv_off[0] = server->uv_off[1] = 0;
+	}
+}
+
+/* Drawn (in sight) this frame: from its picture while it is held, else
+ * live, its picture taken again */
+static void desk_snap_show(struct zt_server *server, struct zt_toplevel *t, struct app_draw *d) {
+	struct desk_snap *sn = desk_snap_of(t, true);
+	uint32_t now = now_ms();
+	if (sn && sn->away_ms && now - sn->away_ms >= DESK_SNAP_AWAY_MS && sn->n > 0) {
+		sn->hold = true;
+		sn->hold_ms = now;
+		sn->changes = 0;
+		sn->last_n = -1;
+		wlr_log(WLR_INFO, "desk: '%s' back in sight after %u ms: its last picture until it paints",
+			app_name(t), now - sn->away_ms);
+	}
+	if (sn) {
+		sn->away_ms = 0;
+		sn->seen_frame = g_snap_frame;
+	}
+	if (sn && sn->hold) {
+		/* has it painted? its surfaces' buffers changed, twice */
+		struct desk_snap_walk w = { .n = 0 };
+		wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, desk_snap_walk, &w);
+		bool changed = sn->last_n >= 0 && w.n != sn->last_n;
+		for (int i = 0; !changed && sn->last_n >= 0 && i < w.n; i++) {
+			changed = w.e[i].cb != sn->last[i];
+		}
+		if (changed) {
+			sn->changes++;
+		}
+		sn->last_n = w.n;
+		for (int i = 0; i < w.n; i++) {
+			sn->last[i] = w.e[i].cb;
+		}
+		if (sn->changes >= 2 || now - sn->hold_ms >= LAUNCH_HOLD_MS) {
+			sn->hold = false;
+			wlr_log(WLR_INFO, "desk: '%s' painted again (%d changes, %u ms): live", app_name(t),
+				sn->changes, now - sn->hold_ms);
+		}
+	}
+	if (sn && sn->hold) {
+		desk_snap_draw(server, sn, d, NULL);
+		wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, frame_done_surface, d);	/* (so that it paints) */
+		damage(server);
+		return;
+	}
+	wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, draw_app_surface, d);
+	if (sn) {
+		desk_snap_take(sn, t);
+	}
+}
+
+/* the frame's end: what was not in sight is away from now */
+static void desk_snap_frame_end(void) {
+	uint32_t now = now_ms();
+	for (int i = 0; i < DESK_SNAP_SLOTS; i++) {
+		struct desk_snap *sn = &g_snap[i];
+		if (sn->t && sn->seen_frame != g_snap_frame && !sn->away_ms) {
+			sn->away_ms = now ? now : 1;
+		}
+	}
+	g_snap_frame++;
+}
+
 static bool desk_columns_draw(struct zt_server *server) {
 	if (!desk_on(server)) {
 		return false;
 	}
 	desk_div_bake(server);
+	if (g_gap_ws >= 0 && !animating(server, &g_gap_k) && !animating(server, &g_ghost_t)) {
+		desk_gap_end(server);	/* (closed up: the ghost's buffer let go) */
+	}
+	for (int k = 0; k < DESK_MAX_COLS; k++) {
+		int cwi, cci;
+		struct zt_toplevel *ct = g_cw_conf[k];
+		if (!ct) {
+			continue;
+		}
+		if (!desk_find(server, ct, &cwi, &cci)) {
+			g_cw_conf[k] = NULL;
+		} else if (!animating(server, &server->desk_ws[cwi].col_w[cci])) {
+			g_cw_conf[k] = NULL;
+			desk_configure(server, ct);	/* (its column at its new width) */
+		}
+	}
+	if (server->ftrace) {
+		struct desk_ws *cw = &server->desk_ws[server->desk_cur];
+		fprintf(server->ftrace, "desk %.2f %.2f %.4f\n", desk_start_x(server), cw->scroll_x,
+			g_gap_ws >= 0 ? g_gap_k : -1.0f);
+	}
 	/* the apps of both desktops while they slide */
 	int lo = (int)floorf(server->desk_y + 0.001f), hi = (int)ceilf(server->desk_y - 0.001f);
 	lo = lo < 0 ? 0 : lo >= server->desk_n ? server->desk_n - 1 : lo;
@@ -208,7 +437,7 @@ static bool desk_columns_draw(struct zt_server *server) {
 				d.y = ay + dy - (t == server->shown ? server->app_lift : 0.0f);
 				scissor_view_box(server, x < area_x(server) ? (float)area_x(server) : x, x + w,
 					fmaxf(ay, ay + dy), fminf(ay + ah, ay + ah + dy), &base);
-				wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, draw_app_surface, &d);
+				desk_snap_show(server, t, &d);	/* (its last picture while it paints again) */
 				if (wi == server->desk_cur && c < DESK_MAX_COLS) {
 					desk_close_draw(server, x + w - DESK_CLOSE_SZ, ay + dy, g_desk_close_a[c],
 						g_desk_close_on && g_desk_close_col == c);
@@ -219,11 +448,38 @@ static bool desk_columns_draw(struct zt_server *server) {
 					wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, frame_done_surface, &d);
 				}
 			}
-			float dw = wi == server->desk_cur ? server->desk_div_w[c] : DESK_DIV_THIN;
+			float dw = wi == server->desk_cur && c < DESK_MAX_COLS ? server->desk_div_w[c] : DESK_DIV_THIN;
 			dw = dw < DESK_DIV_THIN ? DESK_DIV_THIN : dw;
 			desk_div_draw(server, x + w + DESK_DIV_THIN / 2, ay + dy, dw);
 		}
 	}
+	/* a closed app's window swinging out from its last buffer (the
+	 * home key's close: back about its left edge, fading), in the gap
+	 * where its column was */
+	if (g_gap_ws >= lo && g_gap_ws <= hi && g_ghost_cb && g_ghost_cb->texture && g_ghost_t < 0.997f &&
+			wlr_texture_is_gles2(g_ghost_cb->texture)) {
+		struct desk_ws *ws = &server->desk_ws[g_gap_ws];
+		float dy = (float)((g_gap_ws - server->desk_y) * ah);
+		float x = (float)(area_x(server) + desk_col_x0(server, ws, g_gap_at) - ws->scroll_x - g_gap_w0 * g_gap_k);
+		struct wlr_gles2_texture_attribs attribs;
+		wlr_gles2_texture_get_attribs(g_ghost_cb->texture, &attribs);
+		float m[16];
+		mat_identity(m);
+		mat_translate(m, x, 0);
+		mat_rotate_y(m, TURN_IN_DEG * g_ghost_t);	/* (about its left edge) */
+		mat_translate(m, -x, 0);
+		mat_translate(m, x + (float)g_ghost_dx, ay + dy);
+		mat_scale(m, (float)g_ghost_fit, (float)g_ghost_fit);
+		mat_translate(m, (float)g_ghost_ox, (float)(g_ghost_oy - STATUS_H));
+		mat_scale(m, (float)g_ghost_sw, (float)g_ghost_sh);
+		scissor_view_box(server, (float)area_x(server), (float)view_w(server),
+			fmaxf(ay, ay + dy), fminf(ay + ah, ay + ah + dy), &base);
+		server->quad_aa = true;
+		quad(server, attribs.target, attribs.tex, m, 1.0f - g_ghost_t, false, !attribs.has_alpha, 1.0f, 1.0f);
+		server->quad_aa = false;
+		scissor_restore(&base);
+	}
+	desk_snap_frame_end();
 	scissor_restore(&base);
 	return true;
 }
@@ -510,6 +766,20 @@ static void desk_alttab_draw(struct zt_server *server) {
 			server->cf_ramp_len = len;
 			cf_ramp(server, 0, h);
 			surface_crop_quad(server, surface, crx, cry, crw, crh, m, alpha * e * CF_REFLECT);
+			/* and its label band and edge, as the cover-flow's cards are
+			 * reflected (cf_draw): without them the floor showed only the
+			 * window's foot, read as no reflection (the owner, 2026-11-28) */
+			struct zt_layer *rbl = &server->cf_band[i];
+			if (rbl->tex && server->cf_band_of[i] == t && rbl->tw && rbl->th) {
+				float rbh = w * (float)(rbl->h / rbl->w), rbm[16];
+				cf_ramp(server, h - rbh, rbh);
+				memcpy(rbm, rpre, sizeof(rbm));
+				mat_translate(rbm, 0, h - rbh);
+				mat_scale(rbm, w, rbh);
+				quad(server, GL_TEXTURE_2D, rbl->tex, rbm, alpha * e * CF_REFLECT, true, false,
+					(float)rbl->pw / rbl->tw, (float)rbl->ph / rbl->th);
+			}
+			cf_edge(server, rpre, w, h, alpha * e * CF_REFLECT * CF_EDGE_ALPHA);
 			server->cf_ramp_len = 0.0f;
 			server->ramp_on = false;
 		}
