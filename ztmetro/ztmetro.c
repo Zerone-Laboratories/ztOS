@@ -4830,7 +4830,16 @@ static void load_config(struct zt_server *server) {
 			/* `mode = tablet` (a device layer's, on a tablet port): apps not
 			 * ztOS's own are given more room and drawn smaller, as on a
 			 * phone's scale they are too zoomed in on a tablet's glass */
-			server->tablet_mode = strcmp(value, "tablet") == 0;
+			server->tablet_mode = strcmp(value, "tablet") == 0 || strcmp(value, "desktop") == 0;
+			/* Desktop Mode (desk/): there to switch on with tablet or
+			 * desktop; desktop starts in it */
+			server->desk_avail = server->tablet_mode;
+			if (!server->desk_mode_cfg_seen) {
+				server->desk_mode = strcmp(value, "desktop") == 0;
+			}
+		} else if (strcmp(key, "desktop_mode") == 0) {
+			server->desk_mode = strcmp(value, "on") == 0 || strcmp(value, "true") == 0;
+			server->desk_mode_cfg_seen = true;
 		} else if (strcmp(key, "waydroid_at_boot") == 0) {
 			/* Android started after the lock screen (on), or only when an
 			 * Android app is opened (off: the tablet's default, its 3.8 GB
@@ -9055,6 +9064,11 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
 		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
+	bool desk_q = server->desk_avail && q == Q_FLASHLIGHT;	/* the flashlight's place: Desktop Mode */
+	if (desk_q) {
+		missing = false;
+		on = server->desk_mode;
+	}
 	/* on: the accent colour; off: a dark grey block (in light a light grey
 	 * one, with the theme's ink on it; on the accent the ink stays white) */
 	if (on) {
@@ -9088,11 +9102,16 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 			cairo_line_to(cr, x + d, 8 + 11);
 			cairo_stroke(cr);
 		}
+	} else if (desk_q) {
+		draw_text(cr, server->desk_mode ? DESK_GLYPH_TABLET : DESK_GLYPH_DESKTOP, DESK_GLYPH_FONT,
+			17, 8, 8, 24, 24, false);
 	} else {
 		draw_icon(cr, QUICK[q].icon, 8 + 9, 8 + 9, 18);
 	}
 	char label[32];
-	if (q == Q_BRIGHTNESS) {
+	if (desk_q) {
+		snprintf(label, sizeof(label), "%s", server->desk_mode ? "TABLET MODE" : "DESKTOP MODE");
+	} else if (q == Q_BRIGHTNESS) {
 		snprintf(label, sizeof(label), "BRIGHTNESS %d%%", server->shade_brightness);
 	} else {
 		snprintf(label, sizeof(label), "%s", QUICK[q].label);
@@ -9257,6 +9276,9 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
 		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
 	uint64_t s = (uint64_t)q;
+	if (q == Q_FLASHLIGHT && server->desk_avail) {
+		s = s * 31 + 2 + (uint64_t)server->desk_mode;	/* Desktop Mode's tile */
+	}
 	s = s * 31 + (uint64_t)missing;
 	s = s * 31 + (uint64_t)on;
 	s = s * 31 + (uint64_t)(q == Q_BRIGHTNESS ? server->shade_brightness : 0);
@@ -12573,6 +12595,14 @@ static void shade_activate(struct zt_server *server, int index) {
 		damage(server);
 		break;
 	case 100 + Q_FLASHLIGHT: {
+		if (server->desk_avail) {
+			/* a tablet's: Desktop Mode in the flashlight's place */
+			hap(server, HAP_TAP, HG_SYSTEM);
+			desk_mode_set(server, !server->desk_mode, true);
+			draw_shade(server);
+			damage(server);
+			break;
+		}
 		/* the rear flash LED at a torch's current (leds/zrn-flash.ko) */
 		FILE *f = fopen(TORCH_PATH, "w");
 		if (!f) {
@@ -16742,6 +16772,12 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	}
 
 	if (py >= server->height - NAV_H) {
+		if (desk_on(server)) {
+			/* Desktop Mode: the strip of apps, no buttons */
+			desk_strip_touch(server, -1, px);
+			p->role = ROLE_NONE;
+			return;
+		}
 		/* the nav bar: its buttons stay where they are on the glass */
 		p->role = ROLE_NAV;
 		p->index = (int)(px / (server->width / 3.0));
@@ -18447,6 +18483,10 @@ static void pointer_moved(struct zt_server *server, uint32_t time) {
 	if (server->pointer_down) {
 		touch_update(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, time);
 	}
+	phys_to_view(server, server->pointer_x, server->pointer_y, &server->ptr_vx, &server->ptr_vy);
+	if (desk_input_on(server)) {
+		desk_hover(server);
+	}
 }
 
 static void pointer_motion(struct wl_listener *listener, void *data) {
@@ -18473,27 +18513,39 @@ static void pointer_motion_absolute(struct wl_listener *listener, void *data) {
 	ptr_show(server, device);
 }
 
-static void pointer_button(struct wl_listener *listener, void *data) {
-	struct zt_pointer_device *device = wl_container_of(listener, device, button);
-	struct wlr_pointer_button_event *event = data;
-	struct zt_server *server = device->server;
-	bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
-	int bit = event->button == BTN_LEFT ? 1 : event->button == BTN_RIGHT ? 2 : 0;
+/* A mouse button, from a mouse or the control pipe's "pointerbtn" */
+static void pointer_button_do(struct zt_server *server, void *device, uint32_t button, bool pressed, uint32_t time) {
+	int bit = button == BTN_LEFT ? 1 : button == BTN_RIGHT ? 2 : 0;
 	if (bit) {
 		server->ptr_buttons = pressed ? server->ptr_buttons | bit : server->ptr_buttons & ~bit;
 		ptr_show(server, device);
 		ptr_target(server);
 	}
-	if (event->button != BTN_LEFT) {
+	if ((button == BTN_SIDE || button == BTN_BACK) && desk_input_on(server)) {
+		/* Tablet and Desktop Modes: the mouse's back button is back */
+		if (pressed && !server->locked && !server->auth_active) {
+			wlr_log(WLR_INFO, "desk: mouse back");
+			nav_activate(server, NAV_BACK);
+		}
+		return;
+	}
+	if (button != BTN_LEFT) {
 		return;
 	}
 	if (pressed && !server->pointer_down) {
 		server->pointer_down = true;
-		touch_begin(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, event->time_msec);
+		touch_begin(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, time);
 	} else if (!pressed && server->pointer_down) {
 		server->pointer_down = false;
-		touch_end(server, POINTER_TOUCH_ID, event->time_msec, false);
+		touch_end(server, POINTER_TOUCH_ID, time, false);
 	}
+}
+
+static void pointer_button(struct wl_listener *listener, void *data) {
+	struct zt_pointer_device *device = wl_container_of(listener, device, button);
+	struct wlr_pointer_button_event *event = data;
+	pointer_button_do(device->server, device, event->button,
+		event->state == WL_POINTER_BUTTON_STATE_PRESSED, event->time_msec);
 }
 
 static void tablet_axis(struct wl_listener *listener, void *data) {
@@ -18545,6 +18597,8 @@ static void pointer_destroy(struct wl_listener *listener, void *data) {
 	wl_list_remove(&device->motion.link);
 	wl_list_remove(&device->motion_absolute.link);
 	wl_list_remove(&device->button.link);
+	wl_list_remove(&device->axis.link);
+	wl_list_remove(&device->frame.link);
 	wl_list_remove(&device->destroy.link);
 	free(device);
 }
@@ -18564,6 +18618,7 @@ static void pointer_destroy(struct wl_listener *listener, void *data) {
 #include "desk/desk-status.c"
 
 static void ctl_command(struct zt_server *server, char *line) {
+	if (desk_ctl(server, line)) return;
 	int id;
 	double x, y;
 	uint32_t t = now_ms();
@@ -19387,6 +19442,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		return;
 	}
 	activity(server);
+	if (desk_input_on(server) && desk_key(server, event->keycode, event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) return;
 	if (g_tm.open && (nav == NAV_BACK || event->keycode == KEY_ESC)) {
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 			tm_close(server);	/* back leaves the touch map */
@@ -19494,6 +19550,10 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 		wl_signal_add(&pointer->pointer->events.motion_absolute, &pointer->motion_absolute);
 		pointer->button.notify = pointer_button;
 		wl_signal_add(&pointer->pointer->events.button, &pointer->button);
+		pointer->axis.notify = pointer_axis;	/* the wheel (desk/desk-mode.c) */
+		wl_signal_add(&pointer->pointer->events.axis, &pointer->axis);
+		pointer->frame.notify = pointer_frame;
+		wl_signal_add(&pointer->pointer->events.frame, &pointer->frame);
 		pointer->destroy.notify = pointer_destroy;
 		wl_signal_add(&device->events.destroy, &pointer->destroy);
 		wlr_log(WLR_INFO, "pointer, used as a finger: %s", device->name);
@@ -22049,6 +22109,7 @@ static void cf_draw(struct zt_server *server, float page_dx) {
  * turned toward Start, each icon with its light edge; growing in as the
  * rail comes (rail_t), one thrown aside following the finger. */
 static void rail_draw(struct zt_server *server, float page_dx) {
+	if (desk_on(server)) return;	/* (Desktop Mode: the right strip has the apps) */
 	float a = server->split_t * server->rail_t;
 	if (!start_land(server) || a <= 0.003f || server->cf_n <= 0) {
 		return;
@@ -22646,6 +22707,7 @@ static void plug_draw(struct zt_server *server, float angle) {
 /* The nav bar: its three buttons each turned about its own middle, a square
  * as tall as the bar round each (a wider glyph is cut: the "ZRN" word). */
 static void nav_bar_draw(struct zt_server *server, float angle) {
+	if (desk_on(server) && desk_strip_draw(server, angle)) return;
 	float top = (float)(server->height - NAV_H);
 	bool rising = !retro_on(server) && NAV_H > 0 &&
 		(server->nav_icon_y[0] > 0.01f || server->nav_icon_y[1] > 0.01f || server->nav_icon_y[2] > 0.01f);
@@ -24639,7 +24701,8 @@ int main(int argc, char *argv[]) {
 
 	server.seat = wlr_seat_create(server.wl_display, "seat0");
 	wlr_seat_set_capabilities(server.seat,
-		WL_SEAT_CAPABILITY_TOUCH | WL_SEAT_CAPABILITY_KEYBOARD);
+		WL_SEAT_CAPABILITY_TOUCH | WL_SEAT_CAPABILITY_KEYBOARD |
+		(server.desk_avail ? WL_SEAT_CAPABILITY_POINTER : 0));	/* (the wheel: apps' wl_pointer) */
 	wlr_keyboard_init(&server.vkbd, &vkbd_impl, "ztmetro-osk");
 	set_default_keymap(&server.vkbd);
     {
