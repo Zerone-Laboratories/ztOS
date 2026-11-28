@@ -16116,7 +16116,10 @@ static void keyring_open(struct zt_server *server, const char *pass) {
 /* The lock opens: the swipe, or a right passcode. The only place the lock
  * is let go. */
 static void lock_open(struct zt_server *server) {
-	if (!server->keyring_tried && !server->pc_required && server->pc_status_ms)
+	/* (no passcode daemon at all, as on the Fujitsu tablet: no passcode can
+	 * be set, so the swipe is the unlock) */
+	if (!server->keyring_tried && !server->pc_required &&
+			(server->pc_status_ms || access(pc_socket_path(), F_OK) != 0))
 		keyring_open(server, "");
 	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	server->pc_pad = false;
@@ -16263,6 +16266,12 @@ static int pc_cb_status(int fd, uint32_t mask, void *data) {
 	}
 	server->pc_required = enabled;
 	server->pc_status_ms = now_ms() | 1;
+	if (!enabled && !server->locked && !server->keyring_tried) {
+		/* swiped open before the daemon said no passcode is set (7 s into
+		 * a start): the keyring was left shut, and ZapFast found no
+		 * keyring (2026-11-28); opened now, as the swipe would have */
+		keyring_open(server, "");
+	}
 	pc_take_wait(server, reply);
 	if (!enabled && server->pc_pad) {
 		server->pc_pad = false;	/* turned off meanwhile: the plain lock again */
