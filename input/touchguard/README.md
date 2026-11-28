@@ -8,20 +8,52 @@ If the daemon dies the grab is released and the raw device works again.
 
 ## Rules
 
-- **Stuck point**: a contact that stays within `stuck-mm` (2 mm) for
-  `stuck-ms` (8 s) is cut. Its spot (`spot-mm`, 4 mm) is masked while it is
-  down and `spot-hold-s` (60 s) after it lifts, doubling each time the same
-  spot sticks again, up to `spot-max-s` (30 min). A cut contact that moves
-  more than 10 mm is let back in.
-- **Noisy band**: a contact shorter than `blip-ms` (60 ms) that moves less than
-  `blip-mm` (0.5 mm) is a blip. When `band-blips` (6) blips land within
-  `band-mm` (2 mm) of the same row or column in `window-s` (30 s), spread over
-  at least `band-spread` (4) different 10 mm cells along it, that band is
-  masked for `band-hold-s` (120 s). At most `max-bands` (4) bands at once.
-- **Masked areas hold, not drop**: a contact starting in a masked band is let
-  through once it lasts longer than a blip or moves `release-mm` (3 mm); in a
-  masked spot, once it moves `release-mm`. Real taps there still work, about
-  60 ms late; blips never reach the compositor.
+The panel reports only positions (no size or pressure), so each contact is
+judged from how it moves and where it lands. Every contact is **held, not
+dropped**: it goes out, from its start point, as soon as it is judged a finger,
+at most `hold-ms` (50 ms) after it touched down. Ghosts never go out.
+
+- **Moves like a finger**: a held contact that moves `move-mm` (0.5 mm) is a
+  finger at once. One that lasts `hold-ms` is a finger unless something below
+  marks it suspect. A still finger is normal: taps on this panel are often
+  60-130 ms without a single coordinate change, long presses a second or more.
+- **Stuck**: not one coordinate change for `stuck-ms` (4 s) is no finger. The
+  contact is cut and its spot learnt. A cut contact that moves `release-mm`
+  (3 mm) comes back.
+- **Ghost spot**: the panel's stuck ghosts come back to the same spot, to
+  0.1 mm, again and again. A spot is learnt from a stuck contact, or from
+  `repeat-n` (4) motionless touch-downs within `repeat-mm` (0.5 mm) in
+  `window-s` (60 s). Contacts starting within `spot-mm` (1.5 mm) of a learnt
+  spot must move `release-mm` (3 mm) to count. A spot is forgotten
+  `spot-hold-s` (300 s) after its last ghost; at most 32 spots, so the guard
+  can never make more than a few square millimetres hard to use.
+- **Edge**: a contact starting within `edge-mm` (1.5 mm) of the border (where
+  the stuck ghosts sit) must change position twice or move 0.5 mm; edge swipes
+  do that at once.
+- **Split blink**: a motionless contact gone within `tap-ms` (25 ms) is held
+  `merge-ms` (30 ms) more. If a contact lands within `merge-mm` (2 mm) in that
+  time, it was the first half of that finger's touch-down and is dropped;
+  otherwise it was a quick tap and goes out as one.
+- **Ghost line**: `line-n` (3) or more contacts starting in one frame along a
+  row or column (`line-mm` 3 mm across, `line-gap-mm` 8 mm apart) are suspect.
+  A pair alone never is: two fingers often land in line.
+- **Jump**: a held contact stepping more than `jump-mm` (40 mm) in one frame
+  is a ghost.
+
+No rule masks a band or a large area: a region of this panel can really go
+dead, and the guard must never be what makes one dead.
+
+## Replay
+
+    zrn-touchguard --replay raw.bin
+
+runs the same classifier over a raw dump of the device (a byte copy of the
+evdev node, e.g. `cat /dev/input/eventN > raw.bin`) and prints one line per
+contact: verdict, reason, duration, start (mm), movement, coordinate changes,
+longest still gap, and how late it went out. No devices are opened. Used to
+tune the rules on the owner's recordings of 28 Nov 2026: 326 contacts, every
+touch the shell logged (nav buttons, divider taps, launches, long press) passed;
+the 16 blocked were all the stuck ghost at (204.2,163.8) mm.
 
 ## Use
 

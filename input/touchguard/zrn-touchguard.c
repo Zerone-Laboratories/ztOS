@@ -1,19 +1,28 @@
 /*
- * zrn-touchguard - filter ghost touches from a faulty touchscreen.
+ * zrn-touchguard - tell ghost touches from finger touches on a faulty
+ * touchscreen, and pass only the fingers.
  *
  * Grabs the touchscreen's evdev node, makes a uinput clone of it and forwards
- * every frame minus the contacts it judges to be ghosts:
+ * every frame minus the contacts it judges to be ghosts. The panel reports
+ * only positions (no size, no pressure), so each contact is judged from what
+ * a finger does and a ghost does not:
  *
- *  - stuck point: a contact that stays within a small radius for longer than
- *    --stuck-ms is cut, and its spot is masked; a spot that gets stuck again
- *    is masked for longer each time.
- *  - noisy band:  very short, motionless contacts ("blips") that keep landing
- *    in the same narrow row or column, spread along it, mark that band as
- *    noisy for a cool-down.
+ *  - a finger is never perfectly still: its coordinates change within a
+ *    fraction of a second, by a unit or more. A ghost sits on the exact same
+ *    unit for seconds (a frozen contact).
+ *  - a finger lands somewhere new each time. Ghosts come back to the same
+ *    spot, to within a fraction of a millimetre, again and again.
+ *  - a finger moves smoothly. Ghosts blink (one frame, no motion), start in
+ *    bursts along one row or column, or jump across the panel.
  *
- * A contact that starts in a masked spot or band is held back, not dropped:
- * it is let through as soon as it lasts longer than a blip or moves, so real
- * taps there still work (a little late). Only plain C and linux headers.
+ * A new contact is held, not dropped: it is forwarded, with its start point,
+ * as soon as it is judged a finger (it moves like one, or it outlasts the
+ * short hold and nothing marks it a ghost). Ghosts are never forwarded. A
+ * held contact that later moves like a finger is let through.
+ *
+ * --replay FILE runs the same classifier over a raw dump of the device (a
+ * byte copy of the evdev node) and prints a verdict per contact. No devices
+ * are opened.
  *
  * If the daemon dies, the kernel releases the grab and the raw device works.
  */
@@ -36,9 +45,8 @@
 #include <unistd.h>
 
 #define MAX_SLOTS 32
-#define MAX_SPOTS 16
-#define MAX_BLIPS 256
-#define MAX_BANDS 8
+#define MAX_SPOTS 32
+#define MAX_DOWNS 256
 #define NBITS(x) ((((x) - 1) / (8 * sizeof(unsigned long))) + 1)
 #define TEST_BIT(b, a) (((a)[(b) / (8 * sizeof(unsigned long))] >> ((b) % (8 * sizeof(unsigned long)))) & 1)
 
@@ -46,38 +54,34 @@
 
 static struct {
 	char device[256];
+	char replay[512];
 	bool dry_run;
 	bool verbose;
-	double stuck_ms;      /* still this long = stuck */
-	double stuck_mm;      /* "still" = within this radius */
-	double spot_mm;       /* masked spot radius */
-	double spot_hold_s;   /* first mask after a stuck contact lifts */
-	double spot_max_s;    /* doubling stops here */
-	double blip_ms;       /* a blip is shorter than this */
-	double blip_mm;       /* and moves less than this */
-	double band_mm;       /* band width */
-	double window_s;      /* blips counted over this window */
-	int band_blips;       /* blips in one band to call it noisy */
-	int band_spread;      /* distinct 10 mm cells along the band */
-	double band_hold_s;   /* band mask cool-down */
-	int max_bands;        /* never mask more bands than this */
-	double release_mm;    /* a held contact moving this far is let through */
-	double line_mm;       /* contacts starting together this close in x (or y) form a line */
-	double line_gap_mm;   /* and at least this far apart along it */
-	double line_hold_s;   /* a line that fired is masked this long */
-	double hold_ms;       /* a held contact down this long is a real finger */
-	double repeat_mm;     /* touch-downs this close count as the same point */
-	int repeat_n;         /* this many at one point within window_s: a ghost point */
-	double repeat_hold_ms;/* a contact on a ghost point down this long is real */
+	double hold_ms;       /* a new contact is held this long at most */
+	double move_mm;       /* moving this far from its start is a finger */
+	double jump_mm;       /* one frame step longer than this is not a finger */
+	double stuck_ms;      /* not one coordinate change this long: stuck, cut */
+	double tap_ms;        /* a contact lifted sooner than this without moving is a blink */
+	double merge_ms;      /* a blink followed this soon by a contact on its spot is part of it */
+	double merge_mm;      /* "on its spot" */
+	double repeat_mm;     /* touch-downs this close count as the same spot */
+	double window_s;      /* touch-down history */
+	int repeat_n;         /* frozen touch-downs at one spot within window_s: a ghost spot */
+	double spot_mm;       /* ghost spot radius */
+	double spot_hold_s;   /* a ghost spot stays known this long after its last ghost */
+	int line_n;           /* this many contacts starting in one frame... */
+	double line_mm;       /* ...this close across... */
+	double line_gap_mm;   /* ...and this far apart along: a ghost line */
+	double release_mm;    /* a suspect contact that moves this far is a finger */
+	double edge_mm;       /* a contact starting this close to the border is suspect */
 } cfg = {
 	.device = "Wacom Multitouch sensor Finger",
-	.stuck_ms = 8000, .stuck_mm = 2.0, .spot_mm = 4.0,
-	.spot_hold_s = 60, .spot_max_s = 1800,
-	.blip_ms = 60, .blip_mm = 0.5, .band_mm = 2.0, .window_s = 30,
-	.band_blips = 100000, .band_spread = 4, .band_hold_s = 120, .max_bands = 4,
-	.release_mm = 3.0,
-	.line_mm = 5.0, .line_gap_mm = 8.0, .line_hold_s = 300, .hold_ms = 40,
-	.repeat_mm = 0.8, .repeat_n = 5, .repeat_hold_ms = 250,
+	.hold_ms = 50, .move_mm = 0.5, .jump_mm = 40,
+	.stuck_ms = 4000, .tap_ms = 25, .merge_ms = 30, .merge_mm = 2.0,
+	.repeat_mm = 0.5, .window_s = 60, .repeat_n = 4,
+	.spot_mm = 1.5, .spot_hold_s = 300,
+	.line_n = 3, .line_mm = 3.0, .line_gap_mm = 8.0,
+	.release_mm = 3.0, .edge_mm = 1.5,
 };
 
 static volatile sig_atomic_t want_stats, want_quit;
@@ -97,29 +101,34 @@ static double now_s(void) {
 	return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
-/* ---- device state ----------------------------------------------------- */
+/* ---- state ------------------------------------------------------------ */
+
+enum verdict { PEND, PASS, BLOCK };
 
 struct slot {
-	int tid;              /* input tracking id, -1 = none */
-	int x, y;
+	int tid;              /* input tracking id, -1 = none, -2 = lifting */
+	int x, y;             /* current raw position */
+	bool fresh;           /* touched down in this frame */
 	/* the contact */
-	double t0;
-	int ax, ay;           /* anchor for the stillness test */
-	double still_since;
-	int x0, y0;           /* where it started */
-	double moved;         /* max distance from start, units */
-	enum { PASS, HELD, CUT } verdict;
-	const char *why;
-	int spot;             /* spot index it is stuck on, -1 */
+	long serial;
+	double t0, tchg;      /* touch-down, last coordinate change */
+	int x0, y0, lx, ly;   /* start, last */
+	int nchg;             /* frames in which it moved */
+	double moved, path, step; /* max distance from start, path, longest frame step (mm) */
+	double maxgap;        /* longest time without a coordinate change (ms) */
+	enum verdict v;
+	const char *why;      /* reason for the verdict */
+	const char *suspect;  /* what makes it look like a ghost, NULL = nothing */
+	double trel;          /* when it was first forwarded, 0 = not */
+	bool cut;             /* forwarded, then cut as stuck */
+	bool learnt;          /* its spot was learnt */
+	int ax, ay;           /* where it was cut */
 	/* output */
-	int out_tid;
-	int ox, oy;
-	bool dirty;
+	int out_tid, ox, oy;
 };
 
-struct spot { bool used; int x, y; int count; double until; bool live; };
-struct blip { double t; int x, y; };
-struct band { bool used; bool row; int lo, hi; double until; int hits; };
+struct down { double t; int x, y; bool frozen; };
+struct spot { bool used; int x, y; int hits; double last; };
 
 static struct {
 	int fd, ufd;
@@ -128,16 +137,15 @@ static struct {
 	double ux, uy;        /* units per mm */
 	struct slot s[MAX_SLOTS];
 	int next_tid;
+	struct down downs[MAX_DOWNS];
+	int ndown;
 	struct spot spots[MAX_SPOTS];
-	struct blip blips[MAX_BLIPS];
-	int nblip;
-	struct band bands[MAX_BANDS];
 	unsigned long keybits[NBITS(KEY_CNT)];
 	int last_count;
+	bool replay;
 	/* stats */
-	long contacts, cut_stuck, held, held_dropped, released, blips_seen, bands_marked, lines, repeats;
-	struct blip downs[MAX_BLIPS];   /* recent touch-downs, for ghost points */
-	int ndown;
+	long contacts, passed, blocked, cut, spots_learned, lines, merged;
+	double lat_sum, lat_max; long lat_n, lat_over;
 } d;
 
 static double dist_mm(int x1, int y1, int x2, int y2) {
@@ -145,259 +153,66 @@ static double dist_mm(int x1, int y1, int x2, int y2) {
 	return sqrt(dx * dx + dy * dy);
 }
 
-/* ---- masks ------------------------------------------------------------ */
+/* ---- ghost memory ----------------------------------------------------- */
 
 static int spot_at(int x, int y, double t) {
 	for (int i = 0; i < MAX_SPOTS; i++) {
 		struct spot *p = &d.spots[i];
-		if (p->used && (p->live || p->until > t) && dist_mm(x, y, p->x, p->y) <= cfg.spot_mm) {
-			return i;
-		}
+		if (p->used && p->last > t - cfg.spot_hold_s && dist_mm(x, y, p->x, p->y) <= cfg.spot_mm) return i;
 	}
 	return -1;
 }
 
-static int band_at(int x, int y, double t) {
-	for (int i = 0; i < MAX_BANDS; i++) {
-		struct band *b = &d.bands[i];
-		if (!b->used || b->until <= t) {
-			continue;
-		}
-		int v = b->row ? y : x;
-		if (v >= b->lo && v <= b->hi) {
-			return i;
-		}
-	}
-	return -1;
-}
-
-static void stuck_spot(struct slot *s, double t) {
-	int i = spot_at(s->x, s->y, -1e18);   /* any spot, also expired */
+static void learn_spot(int x, int y, double t, const char *what) {
+	int i = spot_at(x, y, t);
 	if (i < 0) {
-		for (i = 0; i < MAX_SPOTS && d.spots[i].used; i++) {}
-		if (i == MAX_SPOTS) {   /* reuse the oldest expiry */
-			i = 0;
-			for (int j = 1; j < MAX_SPOTS; j++) {
-				if (d.spots[j].until < d.spots[i].until) i = j;
-			}
+		i = 0;
+		for (int j = 0; j < MAX_SPOTS; j++) {
+			if (!d.spots[j].used) { i = j; break; }
+			if (d.spots[j].last < d.spots[i].last) i = j;
 		}
-		d.spots[i] = (struct spot){ .used = true, .x = s->x, .y = s->y };
-	} else if (d.spots[i].until < t - 600) {
-		d.spots[i].count = 0;   /* long quiet: forgive */
+		d.spots[i] = (struct spot){ .used = true, .x = x, .y = y };
+		d.spots_learned++;
+		logf_("ghost spot at (%.1f,%.1f) mm (%s)", x / d.ux, y / d.uy, what);
 	}
-	d.spots[i].count++;
-	d.spots[i].live = true;
-	s->spot = i;
+	d.spots[i].hits++;
+	d.spots[i].last = t;
 }
 
-static void spot_lifted(int i, double t) {
-	struct spot *p = &d.spots[i];
-	double hold = cfg.spot_hold_s * pow(2, p->count - 1);
-	if (hold > cfg.spot_max_s) hold = cfg.spot_max_s;
-	p->live = false;
-	p->until = t + hold;
-	logf_("spot (%.0f,%.0f) mm: stuck contact lifted, masked %.0f s (stuck %d times)",
-		p->x / d.ux, p->y / d.uy, hold, p->count);
-}
-
-/* blip history: is the band around (x,y) noisy? */
-static void check_band(bool row, int x, int y, double t) {
-	double w = cfg.band_mm * (row ? d.uy : d.ux);
-	int v = row ? y : x;
+/* frozen touch-downs near (x,y) in the window */
+static int frozen_downs_near(int x, int y, double t) {
 	int n = 0;
-	unsigned long cells = 0;   /* 10 mm cells along the band, as bits */
-	for (int i = 0; i < d.nblip; i++) {
-		struct blip *b = &d.blips[i];
-		if (b->t < t - cfg.window_s) continue;
-		int bv = row ? b->y : b->x;
-		if (abs(bv - v) > w) continue;
-		n++;
-		int along = (int)((row ? b->x / d.ux : b->y / d.uy) / 10.0);
-		if (along >= 0 && along < 64) cells |= 1ul << along;
-	}
-	int spread = __builtin_popcountl(cells);
-	if (n < cfg.band_blips || spread < cfg.band_spread) return;
-	if (band_at(row ? 0 : x, row ? y : 0, t) >= 0) {
-		int i = band_at(row ? 0 : x, row ? y : 0, t);
-		if (d.bands[i].row == row) { d.bands[i].until = t + cfg.band_hold_s; return; }
-	}
-	int live = 0, slot = -1;
-	for (int i = 0; i < MAX_BANDS; i++) {
-		if (d.bands[i].used && d.bands[i].until > t) live++;
-		else if (slot < 0) slot = i;
-	}
-	if (live >= cfg.max_bands || slot < 0) {
-		logf_("%s band at %.1f mm is noisy (%d blips, %d cells) but %d bands are masked already: not masking",
-			row ? "row" : "column", v / (row ? d.uy : d.ux), n, spread, live);
-		return;
-	}
-	d.bands[slot] = (struct band){ .used = true, .row = row, .lo = v - (int)w,
-		.hi = v + (int)w, .until = t + cfg.band_hold_s };
-	d.bands_marked++;
-	logf_("%s band %.1f-%.1f mm masked %.0f s: %d blips in %.0f s across %d cells",
-		row ? "row" : "column", (v - w) / (row ? d.uy : d.ux), (v + w) / (row ? d.uy : d.ux),
-		cfg.band_hold_s, n, cfg.window_s, spread);
-}
-
-static void add_blip(int x, int y, double t) {
-	d.blips_seen++;
-	if (d.nblip == MAX_BLIPS) {
-		memmove(d.blips, d.blips + 1, sizeof(d.blips[0]) * (MAX_BLIPS - 1));
-		d.nblip--;
-	}
-	d.blips[d.nblip++] = (struct blip){ t, x, y };
-	if (cfg.verbose) logf_("blip at (%.1f,%.1f) mm", x / d.ux, y / d.uy);
-	check_band(true, x, y, t);
-	check_band(false, x, y, t);
-}
-
-/* ---- contact life ----------------------------------------------------- */
-
-static void contact_begin(struct slot *s, double t) {
-	d.contacts++;
-	s->t0 = s->still_since = t;
-	s->ax = s->x0 = s->x;
-	s->ay = s->y0 = s->y;
-	s->moved = 0;
-	s->spot = -1;
-	s->verdict = PASS;
-	s->why = NULL;
-	/* a ghost point: the panel fires at the same place, to within a
-	 * fraction of a millimetre, again and again (no finger lands that
-	 * exactly) */
-	int same = 0;
 	for (int i = 0; i < d.ndown; i++) {
-		if (d.downs[i].t >= t - cfg.window_s && dist_mm(s->x, s->y, d.downs[i].x, d.downs[i].y) <= cfg.repeat_mm) same++;
+		struct down *p = &d.downs[i];
+		if (p->frozen && p->t >= t - cfg.window_s && dist_mm(x, y, p->x, p->y) <= cfg.repeat_mm) n++;
 	}
-	if (d.ndown == MAX_BLIPS) { memmove(d.downs, d.downs + 1, sizeof(d.downs[0]) * (MAX_BLIPS - 1)); d.ndown--; }
-	d.downs[d.ndown++] = (struct blip){ t, s->x, s->y };
-	if (same + 1 >= cfg.repeat_n) {
-		s->verdict = HELD;
-		s->why = "ghost point";
-		d.repeats++;
-		d.held++;
-		if (cfg.verbose || same + 1 == cfg.repeat_n)
-			logf_("ghost point at (%.1f,%.1f) mm: %d touch-downs within %.1f mm in %.0f s",
-				s->x / d.ux, s->y / d.uy, same + 1, cfg.repeat_mm, cfg.window_s);
-		return;
-	}
-	int sp = spot_at(s->x, s->y, t), bd = band_at(s->x, s->y, t);
-	if (sp >= 0 || bd >= 0) {
-		s->verdict = HELD;
-		s->why = sp >= 0 ? "masked spot" : "masked band";
-		if (bd >= 0) d.bands[bd].hits++;
-		d.held++;
-	}
+	return n;
 }
 
-static void contact_end(struct slot *s, double t) {
-	double dur = (t - s->t0) * 1000;
-	if (s->verdict == HELD) {
-		d.held_dropped++;
-		if (cfg.verbose || cfg.dry_run) logf_("dropped held contact (%s) at (%.1f,%.1f) mm, %.0f ms",
-			s->why, s->x / d.ux, s->y / d.uy, dur);
+static void add_down(struct slot *s, bool frozen) {
+	if (d.ndown == MAX_DOWNS) {
+		memmove(d.downs, d.downs + 1, sizeof(d.downs[0]) * (MAX_DOWNS - 1));
+		d.ndown--;
 	}
-	if (s->spot >= 0) spot_lifted(s->spot, t);
-	if (dur < cfg.blip_ms && s->moved / ((d.ux + d.uy) / 2) < cfg.blip_mm) {
-		add_blip(s->x0, s->y0, t);
-	}
-	s->spot = -1;
+	d.downs[d.ndown++] = (struct down){ s->t0, s->x0, s->y0, frozen };
 }
 
-/* The panel's ghost lines: two or more contacts that start in the same
- * frame on one vertical (or horizontal) line, far apart along it. Fingers
- * landing in the same 10 ms that close in x and far apart in y are rare;
- * the faulty panel does it every few seconds. They are held, and the line
- * is masked (held contacts there pass after hold_ms, which ghosts never
- * last). */
-static void mask_line(bool row, int v, double t) {
-	double w = cfg.line_mm / 2 * (row ? d.uy : d.ux);
-	int i = band_at(row ? 0 : v, row ? v : 0, -1e18);
-	if (i >= 0 && d.bands[i].row == row) { d.bands[i].until = t + cfg.line_hold_s; return; }
-	int slot = 0;
-	for (int j = 0; j < MAX_BANDS; j++) {
-		if (!d.bands[j].used || d.bands[j].until <= t) { slot = j; break; }
-		if (d.bands[j].until < d.bands[slot].until) slot = j;
-	}
-	d.bands[slot] = (struct band){ .used = true, .row = row, .lo = v - (int)w, .hi = v + (int)w,
-		.until = t + cfg.line_hold_s };
-	d.bands_marked++;
-	logf_("ghost %s at %.1f mm: masked %.0f s", row ? "row" : "column", v / (row ? d.uy : d.ux), cfg.line_hold_s);
-}
-
-static void line_burst(const int *fresh, int nf, double t) {
-	for (int a = 0; a < nf; a++) {
-		for (int b = a + 1; b < nf; b++) {
-			struct slot *p = &d.s[fresh[a]], *q = &d.s[fresh[b]];
-			double dx = fabs((p->x - q->x) / d.ux), dy = fabs((p->y - q->y) / d.uy);
-			bool col = dx < cfg.line_mm && dy > cfg.line_gap_mm;
-			bool row = dy < cfg.line_mm && dx > cfg.line_gap_mm;
-			if (!col && !row) continue;
-			d.lines++;
-			for (int k = 0; k < 2; k++) {
-				struct slot *s = k ? q : p;
-				if (s->verdict == PASS) { s->verdict = HELD; s->why = "line"; d.held++; }
-			}
-			mask_line(row, row ? (p->y + q->y) / 2 : (p->x + q->x) / 2, t);
-		}
-	}
-}
-
-/* re-evaluate one live contact; true if its verdict changed */
-static void judge(struct slot *s, double t) {
-	if (s->tid < 0) return;
-	double m = dist_mm(s->x, s->y, s->x0, s->y0) * ((d.ux + d.uy) / 2);
-	if (m > s->moved) s->moved = m;
-	if (dist_mm(s->x, s->y, s->ax, s->ay) > cfg.stuck_mm) {
-		s->ax = s->x; s->ay = s->y; s->still_since = t;
-	}
-	switch (s->verdict) {
-	case HELD:
-		if ((dist_mm(s->x, s->y, s->x0, s->y0) >= cfg.release_mm && strcmp(s->why, "masked spot") == 0) ||
-		    ((t - s->t0) * 1000 >= cfg.hold_ms && (strcmp(s->why, "masked band") == 0 ||
-		                                           strcmp(s->why, "line") == 0)) ||
-		    ((t - s->t0) * 1000 >= cfg.repeat_hold_ms && strcmp(s->why, "ghost point") == 0)) {
-			s->verdict = PASS;
-			d.released++;
-			if (cfg.verbose) logf_("released held contact (%s)", s->why);
-		}
-		break;
-	case PASS:
-		if ((t - s->still_since) * 1000 >= cfg.stuck_ms) {
-			s->verdict = CUT;
-			d.cut_stuck++;
-			stuck_spot(s, t);
-			logf_("%scut stuck contact at (%.1f,%.1f) mm: still %.1f s",
-				cfg.dry_run ? "[dry-run] " : "", s->x / d.ux, s->y / d.uy, t - s->still_since);
-		}
-		break;
-	case CUT:
-		/* a real finger that finally moves far is let back in */
-		if (dist_mm(s->x, s->y, s->ax, s->ay) > 10.0) {
-			s->verdict = PASS;
-			if (s->spot >= 0) { d.spots[s->spot].live = false; d.spots[s->spot].count--; s->spot = -1; }
-			logf_("stuck contact moved away: let through again");
-		}
-		break;
-	}
-}
-
-/* ---- uinput ----------------------------------------------------------- */
+/* ---- output ----------------------------------------------------------- */
 
 static void emit(int type, int code, int value) {
 	struct input_event ev = { .type = type, .code = code, .value = value };
-	if (d.ufd >= 0 && write(d.ufd, &ev, sizeof(ev)) < 0) {
-		logf_("uinput write: %s", strerror(errno));
-	}
+	if (d.ufd >= 0 && write(d.ufd, &ev, sizeof(ev)) < 0) logf_("uinput write: %s", strerror(errno));
 }
 
+static bool shown(struct slot *s) { return s->tid >= 0 && s->v == PASS && !s->cut; }
+
 static void sync_out(void) {
-	if (cfg.dry_run) return;
+	if (d.ufd < 0) return;
 	int count = 0, first = -1;
 	bool any = false;
 	for (int i = 0; i < d.nslots; i++) {
 		struct slot *s = &d.s[i];
-		bool show = s->tid >= 0 && (s->verdict == PASS);
+		bool show = shown(s);
 		if (show) { count++; if (first < 0) first = i; }
 		if (show && s->out_tid < 0) {
 			s->out_tid = d.next_tid++ & 0xffff;
@@ -437,6 +252,334 @@ static void sync_out(void) {
 	}
 	if (any || first >= 0) emit(EV_SYN, SYN_REPORT, 0);
 }
+
+/* forward a held contact from where it started, then to where it is now */
+static void release(struct slot *s, double t, const char *why) {
+	s->v = PASS;
+	s->why = why;
+	s->trel = t;
+	d.passed++;
+	double lat = (t - s->t0) * 1000;
+	d.lat_sum += lat; d.lat_n++;
+	if (lat > d.lat_max) d.lat_max = lat;
+	if (lat > cfg.hold_ms + 1) d.lat_over++;
+	if (d.ufd >= 0 && (s->x != s->x0 || s->y != s->y0)) {
+		int x = s->x, y = s->y;
+		s->x = s->x0; s->y = s->y0;
+		sync_out();
+		s->x = x; s->y = y;
+	}
+	if (cfg.verbose && !d.replay) logf_("finger (%s) at (%.1f,%.1f) mm, %.0f ms late",
+		why, s->x0 / d.ux, s->y0 / d.uy, lat);
+}
+
+static void block(struct slot *s, const char *why) {
+	s->v = BLOCK;
+	s->why = why;
+}
+
+/* ---- the classifier ----------------------------------------------------- */
+
+/* A motionless contact lifted within tap-ms is often the first half of a
+ * finger's touch-down that the panel split in two: the second half lands
+ * on the same spot a few ms later. It is kept back for merge-ms; if a
+ * contact lands there, it is that finger and the blink is dropped, if not,
+ * it was a quick tap and goes out as one. */
+#define MAX_BLINKS 4
+static struct blink { bool used; struct slot s; double t1; } blinks[MAX_BLINKS];
+
+static void print_contact(struct slot *s, double t, const char *final);
+
+static void contact_begin(struct slot *s, double t) {
+	static long serial;
+	d.contacts++;
+	s->serial = ++serial;
+	s->t0 = s->tchg = t;
+	s->x0 = s->lx = s->x;
+	s->y0 = s->ly = s->y;
+	s->nchg = 0;
+	s->moved = s->path = s->step = s->maxgap = 0;
+	s->v = PEND;
+	s->why = NULL;
+	s->suspect = NULL;
+	s->trel = 0;
+	s->cut = false;
+	s->learnt = false;
+	for (int i = 0; i < MAX_BLINKS; i++) {
+		struct blink *b = &blinks[i];
+		if (b->used && t - b->t1 <= cfg.merge_ms / 1000 + 1e-5 &&
+		    dist_mm(s->x, s->y, b->s.x0, b->s.y0) <= cfg.merge_mm) {
+			b->used = false;
+			d.merged++;
+			b->s.why = "split";
+			if (d.replay) print_contact(&b->s, b->t1, "merged");
+		}
+	}
+	if (spot_at(s->x, s->y, t) >= 0) s->suspect = "ghost spot";
+	else if (frozen_downs_near(s->x, s->y, t) + 1 >= cfg.repeat_n) s->suspect = "repeat spot";
+	else if (s->x < cfg.edge_mm * d.ux || s->y < cfg.edge_mm * d.uy ||
+	         s->x > d.xmax - cfg.edge_mm * d.ux || s->y > d.ymax - cfg.edge_mm * d.uy)
+		s->suspect = "edge";   /* the panel's stuck ghosts sit on its border; edge swipes move off it */
+}
+
+/* three or more contacts touching down in one frame on one row or column:
+ * the panel's ghost lines. Two fingers in line are common (a two-finger
+ * swipe), so a pair alone is never suspect. */
+static void line_burst(const int *fresh, int nf, double t) {
+	if (nf < cfg.line_n) return;
+	for (int a = 0; a < nf; a++) {
+		struct slot *p = &d.s[fresh[a]];
+		int ncol = 1, nrow = 1;
+		for (int b = 0; b < nf; b++) {
+			if (b == a) continue;
+			struct slot *q = &d.s[fresh[b]];
+			double dx = fabs((p->x - q->x) / d.ux), dy = fabs((p->y - q->y) / d.uy);
+			if (dx < cfg.line_mm && dy > cfg.line_gap_mm) ncol++;
+			if (dy < cfg.line_mm && dx > cfg.line_gap_mm) nrow++;
+		}
+		if (ncol >= cfg.line_n || nrow >= cfg.line_n) {
+			if (!p->suspect) p->suspect = "ghost line";
+			d.lines++;
+		}
+	}
+}
+
+/* a coordinate update within a frame */
+static void contact_moved(struct slot *s, double t) {
+	if (s->x == s->lx && s->y == s->ly) return;
+	double st = dist_mm(s->x, s->y, s->lx, s->ly);
+	double gap = (t - s->tchg) * 1000;
+	if (gap > s->maxgap) s->maxgap = gap;
+	s->nchg++;
+	s->path += st;
+	if (st > s->step) s->step = st;
+	double m = dist_mm(s->x, s->y, s->x0, s->y0);
+	if (m > s->moved) s->moved = m;
+	s->lx = s->x; s->ly = s->y;
+	s->tchg = t;
+	if (s->v == PEND && st > cfg.jump_mm) {
+		/* a held contact jumping further in one frame than a finger moves */
+		block(s, "jump");
+		return;
+	}
+	/* on a ghost spot a finger must move clearly; on the border any move will do */
+	const char *w = s->v == PEND ? s->suspect : s->why;
+	double need = w && strcmp(w, "edge") ? cfg.release_mm : cfg.move_mm;
+	bool live = s->moved >= need || (w && !strcmp(w, "edge") && s->nchg >= 2);
+	if (s->v == PEND && live) release(s, t, "moved");
+	else if (s->v == BLOCK && strcmp(s->why, "jump") && live) release(s, t, "moved");
+	else if (s->cut && dist_mm(s->x, s->y, s->ax, s->ay) >= cfg.release_mm) {
+		s->cut = false;   /* a stuck contact that moves off is a finger after all */
+		s->why = "moved off";
+	}
+}
+
+/* time-based decisions; returns the next time this slot needs a look */
+static double contact_tick(struct slot *s, double t) {
+	if (s->tid < 0) return 1e300;
+	/* deadlines are computed from the same times: allow for rounding */
+	double age = (t - s->t0) * 1000 + 0.01, still = (t - s->tchg) * 1000 + 0.01;
+	if (s->v == PEND) {
+		if (age < cfg.hold_ms) return s->t0 + cfg.hold_ms / 1000;
+		if (s->suspect) block(s, s->suspect);
+		else release(s, s->t0 + cfg.hold_ms / 1000, "lasted");
+	}
+	if (s->cut || (s->v == BLOCK && s->learnt)) return 1e300;
+	if (still < cfg.stuck_ms) return s->tchg + cfg.stuck_ms / 1000;
+	/* not one coordinate change in stuck-ms: no finger holds that still */
+	learn_spot(s->lx, s->ly, t, "stuck");
+	s->learnt = true;
+	if (s->v == PASS) {
+		s->cut = true;
+		s->ax = s->lx; s->ay = s->ly;
+		d.cut++;
+		s->why = "stuck";
+		if (!d.replay) logf_("%scut stuck contact at (%.1f,%.1f) mm after %.1f s still",
+			cfg.dry_run ? "[dry-run] " : "", s->lx / d.ux, s->ly / d.uy, still / 1000);
+	}
+	return 1e300;
+}
+
+/* send a quick tap that is already over: down in one frame, up in the next */
+static void emit_tap(struct slot *b) {
+	if (d.ufd < 0) return;
+	for (int i = 0; i < d.nslots; i++) {
+		struct slot *s = &d.s[i];
+		if (s->tid != -1 || s->out_tid >= 0) continue;
+		struct slot keep = *s;
+		s->tid = 0; s->v = PASS; s->cut = false;
+		s->x = b->x0; s->y = b->y0;
+		sync_out();
+		s->tid = -1;
+		sync_out();
+		*s = keep;
+		return;
+	}
+}
+
+static void blink_due(struct blink *b, double t) {
+	b->used = false;
+	release(&b->s, b->t1 + cfg.merge_ms / 1000, "quick-tap");
+	emit_tap(&b->s);
+	add_down(&b->s, true);
+	if (d.replay) print_contact(&b->s, b->t1, "finger");
+}
+
+static void contact_end(struct slot *s, double t) {
+	double dur = (t - s->t0) * 1000;
+	bool frozen = s->nchg == 0;
+	const char *final;
+	if (s->v == PEND) {
+		/* lifted before it was judged */
+		if (s->suspect) { block(s, s->suspect); final = "ghost"; }
+		else if (frozen && dur < cfg.tap_ms) {
+			for (int i = 0; i < MAX_BLINKS; i++) {
+				if (blinks[i].used) continue;
+				blinks[i] = (struct blink){ true, *s, t };
+				return;
+			}
+			release(s, t, "tap"); final = "finger";
+		} else { release(s, t, "tap"); final = "finger"; }
+	} else if (s->v == BLOCK) final = "ghost";
+	else final = s->cut ? "cut" : "finger";
+	if (frozen && s->v != PASS && !s->learnt &&
+	    frozen_downs_near(s->x0, s->y0, t) + 1 >= cfg.repeat_n)
+		learn_spot(s->x0, s->y0, t, "frozen again and again");
+	if (s->v == BLOCK) d.blocked++;
+	add_down(s, frozen);
+	if (d.replay) print_contact(s, t, final);
+	else if (cfg.verbose && strcmp(final, "finger"))
+		logf_("%s (%s) at (%.1f,%.1f) mm, %.0f ms, moved %.1f mm",
+			final, s->why ? s->why : "-", s->x0 / d.ux, s->y0 / d.uy, dur, s->moved);
+}
+
+/* the contact in this slot has lifted (or its slot is reused) */
+static void end_slot(struct slot *s, double t) {
+	s->tid = 0;
+	contact_end(s, t);
+	/* a tap judged at its lift: its down goes out now, its lift next */
+	if (s->v == PASS && !s->cut && s->out_tid < 0) sync_out();
+	s->tid = -1;
+	if (s->out_tid >= 0) sync_out();
+}
+
+/* ---- event processing (live and replay) ------------------------------- */
+
+static double next_tick = 1e300;
+
+static void tick_all(double t) {
+	next_tick = 1e300;
+	for (int k = 0; k < d.nslots; k++) {
+		double n = contact_tick(&d.s[k], t);
+		if (n < next_tick) next_tick = n;
+	}
+	for (int i = 0; i < MAX_BLINKS; i++) {
+		struct blink *b = &blinks[i];
+		if (!b->used) continue;
+		double due = b->t1 + cfg.merge_ms / 1000;
+		if (due <= t + 1e-5) blink_due(b, t);
+		else if (due < next_tick) next_tick = due;
+	}
+	sync_out();
+}
+
+static void on_event(const struct input_event *e, double t) {
+	if (e->type == EV_ABS) {
+		struct slot *s = &d.s[d.cur];
+		switch (e->code) {
+		case ABS_MT_SLOT:
+			d.cur = e->value >= 0 && e->value < d.nslots ? e->value : 0;
+			break;
+		case ABS_MT_TRACKING_ID:
+			if (e->value >= 0) {
+				if (s->tid == -2 || s->tid >= 0) end_slot(s, t);
+				s->tid = e->value; s->fresh = true;
+			} else if (s->tid >= 0) s->tid = -2;
+			break;
+		case ABS_MT_POSITION_X: s->x = e->value; break;
+		case ABS_MT_POSITION_Y: s->y = e->value; break;
+		}
+	} else if (e->type == EV_KEY && !(e->code == BTN_TOUCH || (e->code >= BTN_TOOL_FINGER &&
+		e->code <= BTN_TOOL_QUADTAP) || e->code == BTN_TOOL_QUINTTAP)) {
+		emit(EV_KEY, e->code, e->value);
+	} else if (e->type == EV_SYN && e->code == SYN_REPORT) {
+		int fresh[MAX_SLOTS], nf = 0;
+		for (int k = 0; k < d.nslots; k++) {
+			struct slot *s = &d.s[k];
+			if (s->fresh) { s->fresh = false; contact_begin(s, t); fresh[nf++] = k; }
+		}
+		line_burst(fresh, nf, t);
+		for (int k = 0; k < d.nslots; k++) {
+			struct slot *s = &d.s[k];
+			if (s->tid >= 0) contact_moved(s, t);
+		}
+		tick_all(t);
+		for (int k = 0; k < d.nslots; k++) {
+			struct slot *s = &d.s[k];
+			if (s->tid == -2) end_slot(s, t);
+		}
+		sync_out();
+	} else if (e->type == EV_SYN && e->code == SYN_DROPPED) {
+		logf_("SYN_DROPPED: lifting all contacts");
+		for (int k = 0; k < d.nslots; k++) {
+			if (d.s[k].tid >= 0) end_slot(&d.s[k], t);
+		}
+		sync_out();
+	}
+}
+
+static void reset_state(void) {
+	d.cur = 0;
+	for (int i = 0; i < MAX_SLOTS; i++) d.s[i] = (struct slot){ .tid = -1, .out_tid = -1 };
+	d.last_count = 0;
+	next_tick = 1e300;
+}
+
+static void stats(void) {
+	logf_("stats: contacts %ld, fingers %ld, ghosts %ld, cut %ld, split blinks merged %ld, ghost spots %ld, ghost lines %ld; "
+		"held fingers %.1f ms on average, %.0f ms at most, %ld over %.0f ms",
+		d.contacts, d.passed, d.blocked, d.cut, d.merged, d.spots_learned, d.lines,
+		d.lat_n ? d.lat_sum / d.lat_n : 0, d.lat_max, d.lat_over, cfg.hold_ms);
+}
+
+/* ---- replay ----------------------------------------------------------- */
+
+static void print_contact(struct slot *s, double t, const char *final) {
+	double dur = (t - s->t0) * 1000;
+	time_t w = (time_t)s->t0;
+	struct tm tm;
+	localtime_r(&w, &tm);
+	char late[16] = "-";
+	if (s->trel > 0) snprintf(late, sizeof(late), "%.0f", (s->trel - s->t0) * 1000);
+	printf("%02d:%02d:%02d.%03d #%-5ld %-6s %-12s dur %6.0f ms at (%5.1f,%5.1f) mm moved %5.1f path %6.1f "
+		"step %4.1f changes %4d maxgap %5.0f late %s\n",
+		tm.tm_hour, tm.tm_min, tm.tm_sec, (int)((s->t0 - floor(s->t0)) * 1000), s->serial,
+		final, s->why ? s->why : "-", dur, s->x0 / d.ux, s->y0 / d.uy, s->moved, s->path,
+		s->step, s->nchg, s->maxgap, late);
+}
+
+static int run_replay(const char *path) {
+	FILE *f = fopen(path, "rb");
+	if (!f) { fprintf(stderr, "%s: %s\n", path, strerror(errno)); return 1; }
+	d.replay = true;
+	d.ufd = -1;
+	d.nslots = 10;
+	d.xmax = 11752; d.ymax = 6608;
+	d.ux = 11752 / 294.0; d.uy = 6608 / 165.0;
+	reset_state();
+	struct { int64_t sec, usec; uint16_t type, code; int32_t value; } raw;
+	while (fread(&raw, sizeof(raw), 1, f) == 1) {
+		double t = raw.sec + raw.usec / 1e6;
+		while (next_tick <= t) tick_all(next_tick);
+		struct input_event e = { .type = raw.type, .code = raw.code, .value = raw.value };
+		on_event(&e, t);
+	}
+	fclose(f);
+	stats();
+	return 0;
+}
+
+/* ---- uinput / device -------------------------------------------------- */
 
 static int make_uinput(int fd, const char *name, struct input_id *id) {
 	int u = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
@@ -480,8 +623,6 @@ static int make_uinput(int fd, const char *name, struct input_id *id) {
 	return u;
 }
 
-/* ---- device discovery ------------------------------------------------- */
-
 static int open_device(char *name, size_t nlen) {
 	DIR *dir = opendir("/dev/input");
 	struct dirent *e;
@@ -506,25 +647,6 @@ static int open_device(char *name, size_t nlen) {
 	return fd;
 }
 
-static void stats(void) {
-	double t = now_s();
-	logf_("stats: contacts %ld, stuck cut %ld, held %ld (dropped %ld, released %ld), blips %ld, bands marked %ld, ghost lines %ld, ghost points %ld",
-		d.contacts, d.cut_stuck, d.held, d.held_dropped, d.released, d.blips_seen, d.bands_marked, d.lines, d.repeats);
-	for (int i = 0; i < MAX_SPOTS; i++) {
-		struct spot *p = &d.spots[i];
-		if (p->used && (p->live || p->until > t))
-			logf_("  spot (%.1f,%.1f) mm, stuck %d times, %s", p->x / d.ux, p->y / d.uy, p->count,
-				p->live ? "contact still down" : "masked");
-	}
-	for (int i = 0; i < MAX_BANDS; i++) {
-		struct band *b = &d.bands[i];
-		if (b->used && b->until > t)
-			logf_("  %s band %.1f-%.1f mm, %.0f s left, %d contacts held",
-				b->row ? "row" : "column", b->lo / (b->row ? d.uy : d.ux),
-				b->hi / (b->row ? d.uy : d.ux), b->until - t, b->hits);
-	}
-}
-
 static void on_signal(int sig) {
 	if (sig == SIGUSR1) want_stats = 1;
 	else want_quit = 1;
@@ -546,9 +668,7 @@ static void run_device(int fd, const char *name) {
 	d.xmax = ai.maximum; d.ux = ai.resolution > 0 ? ai.resolution : 40;
 	ioctl(fd, EVIOCGABS(ABS_MT_POSITION_Y), &ai);
 	d.ymax = ai.maximum; d.uy = ai.resolution > 0 ? ai.resolution : 40;
-	d.cur = 0;
-	for (int i = 0; i < MAX_SLOTS; i++) d.s[i] = (struct slot){ .tid = -1, .out_tid = -1, .spot = -1 };
-	d.last_count = 0;
+	reset_state();
 	d.ufd = -1;
 
 	if (!cfg.dry_run) {
@@ -566,10 +686,13 @@ static void run_device(int fd, const char *name) {
 	while (!want_quit) {
 		if (want_stats) { want_stats = 0; stats(); }
 		struct pollfd pf = { .fd = fd, .events = POLLIN };
-		int wait = 200;
-		for (int k = 0; k < d.nslots; k++) if (d.s[k].tid >= 0 && d.s[k].verdict == HELD) wait = 10;
-		int r = poll(&pf, 1, wait);
 		double t = now_s();
+		int wait = 1000;
+		if (next_tick < 1e299) {
+			double ms = (next_tick - t) * 1000;
+			wait = ms <= 0 ? 0 : ms < 1000 ? (int)ceil(ms) : 1000;
+		}
+		int r = poll(&pf, 1, wait);
 		if (r < 0 && errno != EINTR) break;
 		if (r > 0) {
 			if (pf.revents & (POLLERR | POLLHUP | POLLNVAL)) { logf_("device gone"); break; }
@@ -581,62 +704,13 @@ static void run_device(int fd, const char *name) {
 				break;
 			}
 			for (size_t i = 0; i < n / sizeof(ev[0]); i++) {
-				struct input_event *e = &ev[i];
-				if (e->type == EV_ABS) {
-					struct slot *s = &d.s[d.cur];
-					switch (e->code) {
-					case ABS_MT_SLOT:
-						d.cur = e->value >= 0 && e->value < d.nslots ? e->value : 0;
-						break;
-					case ABS_MT_TRACKING_ID:
-						if (e->value >= 0 && s->tid < 0) {
-							if (s->tid == -2) { contact_end(s, t); judge(s, t); }
-							s->tid = e->value; s->dirty = true;
-						}
-						else if (e->value < 0 && s->tid >= 0) { s->tid = -2; }
-						break;
-					case ABS_MT_POSITION_X: s->x = e->value; break;
-					case ABS_MT_POSITION_Y: s->y = e->value; break;
-					}
-				} else if (e->type == EV_KEY && !(e->code == BTN_TOUCH || (e->code >= BTN_TOOL_FINGER &&
-					e->code <= BTN_TOOL_QUADTAP) || e->code == BTN_TOOL_QUINTTAP)) {
-					emit(EV_KEY, e->code, e->value);
-				} else if (e->type == EV_SYN && e->code == SYN_REPORT) {
-					int fresh[MAX_SLOTS], nf = 0;
-					for (int k = 0; k < d.nslots; k++) {
-						if (d.s[k].dirty) { d.s[k].dirty = false; contact_begin(&d.s[k], t); fresh[nf++] = k; }
-					}
-					line_burst(fresh, nf, t);
-					for (int k = 0; k < d.nslots; k++) {
-						struct slot *s = &d.s[k];
-						if (s->tid == -2) {
-							/* a held band contact that outlasted a blip is a real tap */
-							if (s->verdict == HELD && (strcmp(s->why, "masked band") == 0 ||
-							    strcmp(s->why, "line") == 0) && (t - s->t0) * 1000 >= cfg.hold_ms) {
-								s->verdict = PASS; d.released++; s->tid = 0;
-								sync_out();
-							}
-							contact_end(s, t); s->tid = -1;
-						}
-						judge(s, t);
-					}
-					sync_out();
-				} else if (e->type == EV_SYN && e->code == SYN_DROPPED) {
-					logf_("SYN_DROPPED: lifting all contacts");
-					for (int k = 0; k < d.nslots; k++) if (d.s[k].tid >= 0) { contact_end(&d.s[k], t); d.s[k].tid = -1; }
-					sync_out();
-				}
+				double te = ev[i].input_event_sec + ev[i].input_event_usec / 1e6;
+				while (next_tick <= te) tick_all(next_tick);
+				on_event(&ev[i], te);
 			}
-		} else {
-			/* no events: a still contact may become stuck */
-			bool change = false;
-			for (int k = 0; k < d.nslots; k++) {
-				int v = d.s[k].verdict;
-				judge(&d.s[k], t);
-				change |= d.s[k].tid >= 0 && v != (int)d.s[k].verdict;
-			}
-			if (change) sync_out();
 		}
+		t = now_s();
+		if (next_tick <= t) tick_all(t);
 	}
 	for (int k = 0; k < d.nslots; k++) d.s[k].tid = -1;
 	sync_out();
@@ -648,36 +722,33 @@ static void run_device(int fd, const char *name) {
 
 static struct opt { const char *name; char kind; void *p; const char *help; } opts[] = {
 	{ "device", 's', cfg.device, "touchscreen evdev name" },
+	{ "replay", 's', cfg.replay, "run the classifier over a raw dump of the device and print verdicts" },
 	{ "dry-run", 'b', &cfg.dry_run, "do not grab, only log decisions" },
-	{ "verbose", 'b', &cfg.verbose, "log every blip and release" },
-	{ "stuck-ms", 'd', &cfg.stuck_ms, "a contact still this long is stuck" },
-	{ "stuck-mm", 'd', &cfg.stuck_mm, "radius counted as still" },
-	{ "spot-mm", 'd', &cfg.spot_mm, "masked spot radius" },
-	{ "spot-hold-s", 'd', &cfg.spot_hold_s, "spot mask after the stuck contact lifts (doubles on repeats)" },
-	{ "spot-max-s", 'd', &cfg.spot_max_s, "longest spot mask" },
-	{ "blip-ms", 'd', &cfg.blip_ms, "contacts shorter than this are blips" },
-	{ "blip-mm", 'd', &cfg.blip_mm, "and move less than this" },
-	{ "band-mm", 'd', &cfg.band_mm, "half width of a band" },
-	{ "window-s", 'd', &cfg.window_s, "blip history window" },
-	{ "band-blips", 'i', &cfg.band_blips, "blips in one band to call it noisy" },
-	{ "band-spread", 'i', &cfg.band_spread, "distinct 10 mm cells along the band required" },
-	{ "band-hold-s", 'd', &cfg.band_hold_s, "band mask cool-down" },
-	{ "max-bands", 'i', &cfg.max_bands, "most bands masked at once" },
-	{ "release-mm", 'd', &cfg.release_mm, "a held contact moving this far goes through" },
+	{ "verbose", 'b', &cfg.verbose, "log every ghost and release" },
+	{ "hold-ms", 'd', &cfg.hold_ms, "a new contact is held this long at most" },
+	{ "move-mm", 'd', &cfg.move_mm, "a held contact moving this far is a finger" },
+	{ "jump-mm", 'd', &cfg.jump_mm, "a step this long in one frame is a ghost" },
+	{ "stuck-ms", 'd', &cfg.stuck_ms, "not one coordinate change this long: stuck, cut, its spot learnt" },
+	{ "tap-ms", 'd', &cfg.tap_ms, "a motionless contact shorter than this is a blink" },
+	{ "merge-ms", 'd', &cfg.merge_ms, "a blink followed this soon by a contact on its spot is part of it" },
+	{ "merge-mm", 'd', &cfg.merge_mm, "how close that contact must land" },
+	{ "repeat-mm", 'd', &cfg.repeat_mm, "frozen touch-downs this close are the same spot" },
+	{ "window-s", 'd', &cfg.window_s, "touch-down history" },
+	{ "repeat-n", 'i', &cfg.repeat_n, "frozen touch-downs at one spot within window-s: a ghost spot" },
+	{ "spot-mm", 'd', &cfg.spot_mm, "ghost spot radius" },
+	{ "spot-hold-s", 'd', &cfg.spot_hold_s, "a ghost spot is forgotten this long after its last ghost" },
+	{ "line-n", 'i', &cfg.line_n, "contacts starting in one frame along a row or column: a ghost line" },
 	{ "line-mm", 'd', &cfg.line_mm, "contacts starting together this close across form a ghost line" },
 	{ "line-gap-mm", 'd', &cfg.line_gap_mm, "and at least this far apart along it" },
-	{ "line-hold-s", 'd', &cfg.line_hold_s, "a ghost line is masked this long" },
-	{ "hold-ms", 'd', &cfg.hold_ms, "a contact on a masked line down this long is a finger" },
-	{ "repeat-mm", 'd', &cfg.repeat_mm, "touch-downs this close are the same point" },
-	{ "repeat-n", 'i', &cfg.repeat_n, "touch-downs at one point within window-s: a ghost point" },
-	{ "repeat-hold-ms", 'd', &cfg.repeat_hold_ms, "a contact on a ghost point down this long is a finger" },
+	{ "edge-mm", 'd', &cfg.edge_mm, "a contact starting this close to the border must move to count" },
+	{ "release-mm", 'd', &cfg.release_mm, "a suspect contact moving this far is a finger" },
 };
 
 static bool set_opt(const char *k, const char *v) {
 	for (size_t i = 0; i < sizeof(opts) / sizeof(opts[0]); i++) {
 		if (strcmp(opts[i].name, k)) continue;
 		switch (opts[i].kind) {
-		case 's': snprintf(opts[i].p, sizeof(cfg.device), "%s", v ? v : ""); break;
+		case 's': snprintf(opts[i].p, opts[i].p == cfg.replay ? sizeof(cfg.replay) : sizeof(cfg.device), "%s", v ? v : ""); break;
 		case 'b': *(bool *)opts[i].p = !v || !*v || strchr("1yYtT", v[0]); break;
 		case 'd': if (!v) return false; *(double *)opts[i].p = atof(v); break;
 		case 'i': if (!v) return false; *(int *)opts[i].p = atoi(v); break;
@@ -718,11 +789,10 @@ int main(int argc, char **argv) {
 			printf("usage: zrn-touchguard [--config=FILE] [--opt[=value]...]\n"
 				"SIGUSR1 dumps stats. Options (also key=value in %s):\n", conf);
 			for (size_t k = 0; k < sizeof(opts) / sizeof(opts[0]); k++)
-				printf("  --%-12s %s\n", opts[k].name, opts[k].help);
+				printf("  --%-14s %s\n", opts[k].name, opts[k].help);
 			return 0;
 		}
 		if (!strncmp(a, "--config=", 9)) continue;
-		if (!strcmp(a, "--stats")) { /* handled by SIGUSR1 */ continue; }
 		if (strncmp(a, "--", 2)) { fprintf(stderr, "bad argument %s\n", a); return 2; }
 		char *k = a + 2, *v = strchr(k, '=');
 		if (v) *v++ = 0;
@@ -730,6 +800,8 @@ int main(int argc, char **argv) {
 			strcmp(k, "dry-run") && strcmp(k, "verbose")) v = argv[++i];
 		if (!set_opt(k, v)) { fprintf(stderr, "unknown option --%s\n", k); return 2; }
 	}
+	if (cfg.replay[0]) return run_replay(cfg.replay);
+
 	struct sigaction sa = { .sa_handler = on_signal };
 	sigaction(SIGUSR1, &sa, NULL);
 	sigaction(SIGTERM, &sa, NULL);
