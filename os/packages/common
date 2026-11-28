@@ -32,6 +32,8 @@ pango
 librsvg
 pixman
 gdk-pixbuf2
+# djxl: Settings turns GNOME's .jxl backgrounds into PNG (librsvg does .svg)
+libjxl
 playerctl
 noto-fonts
 noto-fonts-emoji

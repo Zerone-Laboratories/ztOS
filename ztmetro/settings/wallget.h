@@ -243,6 +243,9 @@ static void wg_index_gnome(struct wg_item *items, int *n) {
 		json_free(j);
 		if (got < 100) break;
 	}
+	/* .jxl and .svg are turned into PNG after the download: only offered when
+	 * the tool for it is installed */
+	char *djxl = g_find_program_in_path("djxl"), *rsvg = g_find_program_in_path("rsvg-convert");
 	/* one per thumbnail: NAME-thumbnail.png, its light picture NAME-l.jxl/.svg */
 	for (guint i = 0; i < names->len && *n < WG_MAX; i++) {
 		const char *s = names->pdata[i];
@@ -256,7 +259,7 @@ static void wg_index_gnome(struct wg_item *items, int *n) {
 			char want[100];
 			snprintf(want, sizeof(want), "%s-l.", base);
 			if (!strncmp(f, want, strlen(want)) &&
-					(g_str_has_suffix(f, ".jxl") || g_str_has_suffix(f, ".svg") ||
+					((djxl && g_str_has_suffix(f, ".jxl")) || (rsvg && g_str_has_suffix(f, ".svg")) ||
 					 g_str_has_suffix(f, ".png") || g_str_has_suffix(f, ".jpg")))
 				snprintf(it.url[0], sizeof(it.url[0]), GNOME_RAW "%s", f);
 		}
@@ -270,6 +273,8 @@ static void wg_index_gnome(struct wg_item *items, int *n) {
 		wg_copy(it.licence, sizeof(it.licence), "CC BY-SA 3.0");
 		items[(*n)++] = it;
 	}
+	g_free(djxl);
+	g_free(rsvg);
 	g_ptr_array_free(names, TRUE);
 }
 
