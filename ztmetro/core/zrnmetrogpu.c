@@ -36,6 +36,7 @@ static struct {
 	EGLDisplay display;
 	EGLContext context;
 	EGLSurface surface;
+	EGLConfig config;
 	struct wl_egl_window *window;
 	struct wl_surface *wl_surface;
 	GLuint program, white;
@@ -102,6 +103,7 @@ bool zmg_init(struct wl_display *display, struct wl_surface *surface, int w, int
 	if (gpu.context == EGL_NO_CONTEXT) goto fail;
 	gpu.window = wl_egl_window_create(surface, w * scale, h * scale);
 	if (!gpu.window) goto fail;
+	gpu.config = config;
 	gpu.surface = eglCreateWindowSurface(gpu.display, config, (EGLNativeWindowType)gpu.window, NULL);
 	if (gpu.surface == EGL_NO_SURFACE ||
 			!eglMakeCurrent(gpu.display, gpu.surface, gpu.surface, gpu.context)) goto fail;
@@ -170,14 +172,36 @@ fail:
 	return false;
 }
 
+/* The window's buffers at this size from the next one taken. Called on the
+ * first configure too, before anything is drawn. The window is made at the
+ * core's default 360x640 before the first configure, and Mesa took the
+ * resize only after a swap: the first frame went out 360x640, a portrait box
+ * on a landscape tablet until the app drew again, seconds later (the
+ * owner, 2026-11-28, the launch "glitches"). Before the first swap the
+ * surface is made again at the new size instead. */
+void zmg_size(int w, int h, int scale) {
+	if (!gpu.window || (gpu.w == w && gpu.h == h && gpu.scale == scale)) {
+		return;
+	}
+	wl_surface_set_buffer_scale(gpu.wl_surface, scale);
+	wl_egl_window_resize(gpu.window, w * scale, h * scale, 0, 0);
+	if (gpu.frames == 0 && gpu.surface != EGL_NO_SURFACE) {
+		eglMakeCurrent(gpu.display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+		eglDestroySurface(gpu.display, gpu.surface);
+		gpu.surface = eglCreateWindowSurface(gpu.display, gpu.config, (EGLNativeWindowType)gpu.window, NULL);
+		if (gpu.surface == EGL_NO_SURFACE ||
+				!eglMakeCurrent(gpu.display, gpu.surface, gpu.surface, gpu.context)) {
+			fprintf(stderr, "ZrnMetroCore: the window's surface at %dx%d failed (0x%x)\n", w, h, eglGetError());
+			gpu.failed = true;
+		}
+	}
+	gpu.w = w; gpu.h = h; gpu.scale = scale;
+}
+
 void zmg_begin(int w, int h, int scale) {
 	gpu.began = clock_ms();
 	gpu.failed = false;
-	if (gpu.w != w || gpu.h != h || gpu.scale != scale) {
-		wl_surface_set_buffer_scale(gpu.wl_surface, scale);
-		wl_egl_window_resize(gpu.window, w * scale, h * scale, 0, 0);
-		gpu.w = w; gpu.h = h; gpu.scale = scale;
-	}
+	zmg_size(w, h, scale);
 	glViewport(0, 0, w * scale, h * scale);
 	glDisable(GL_SCISSOR_TEST);
 	glDisable(GL_DEPTH_TEST);
