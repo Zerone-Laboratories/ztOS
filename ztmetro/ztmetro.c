@@ -519,6 +519,7 @@ enum touch_role {
 	ROLE_RETRO,	/* on a ztRetrofit style's home (the DotMatrix launcher) */
 	ROLE_COVER,	/* on landscape Start's cover-flow (or its icon rail) */
 	ROLE_DIVIDER,	/* the split's divider, dragged */
+	ROLE_DESK_DIV,	/* Desktop Mode: a divider between columns, dragged or clicked */
 };
 
 struct touch_point {
@@ -1659,9 +1660,11 @@ static double cf_width(struct zt_server *server) {
 	return server->cf_w > 1 ? server->cf_w : 1;
 }
 static double land_start_x(struct zt_server *server) {
+	if (desk_on(server)) return desk_start_x(server);
 	return area_x(server) + (cf_width(server) + CF_DIVIDER_W) * server->split_t;
 }
 static double land_start_w(struct zt_server *server) {
+	if (desk_on(server)) return desk_start_w(server);
 	return area_w(server) - (cf_width(server) + CF_DIVIDER_W) * server->split_t;
 }
 /* landscape Start's block pitch: a portrait screen of tiles less its side
@@ -10610,6 +10613,7 @@ static int app_orient(struct zt_server *server, struct zt_toplevel *toplevel) {
 }
 
 static void app_configure(struct zt_server *server, struct zt_toplevel *toplevel) {
+	if (desk_on(server) && desk_configure(server, toplevel)) return;
 	int o = app_orient(server, toplevel);
 	if (toplevel != server->shown && o != toplevel->conf_orient && toplevel->sent_w > 0) {
 		/* a window not in front keeps the orientation it was laid out
@@ -10970,6 +10974,10 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 		damage(server);
 		return;
 	}
+	if (!toplevel && desk_on(server)) {
+		desk_tiling_show(server, NULL);	/* Desktop Mode: Start is the last column, focused */
+		return;
+	}
 	if (!toplevel) {
         server->pending_command[0] = 0;
         server->pending_pid = 0;
@@ -11039,7 +11047,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	/* Start swings away if it has not already, and the app arrives */
 	server->leaving = NULL;
 	bool start_was_visible = server->start_t < 0.5f;
-	if (anim_target(server, &server->start_t) < 0.999f) {
+	if (anim_target(server, &server->start_t) < 0.999f && !desk_on(server)) {
 		start_turn(server, true, 0);
 	}
 	const char *app_id = toplevel->xdg_toplevel->app_id;
@@ -11103,6 +11111,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	if (server->lf_on) {
 		lf_adopt(server);	/* it arrives as the launch flip's back face */
 	}
+	if (desk_on(server)) desk_tiling_show(server, toplevel);
 }
 
 static pid_t toplevel_pid(struct zt_toplevel *toplevel) {
@@ -11185,14 +11194,14 @@ static void launch_core(struct zt_server *server, const char *command) {
             server->android_compiling = false;
             snprintf(server->pending_command, sizeof(server->pending_command), "%s", command);
             prepare_loading(server);
-            start_turn(server, true, 0);
+            if (!desk_on(server)) start_turn(server, true, 0);
             wl_event_source_timer_update(server->launch_timer, LAUNCH_WAIT_MS);
             return; /* wait for the existing launch, without another process */
         }
 	}
 	if (strncmp(command, "demo:", 5) == 0) {
 		/* nothing to start: Start leaves as it would, and comes back */
-		start_turn(server, true, 0);
+		if (!desk_on(server)) start_turn(server, true, 0);
 		wl_event_source_timer_update(server->launch_timer, server->slow_motion ? 3500 : 900);
 		return;
 	}
@@ -11262,14 +11271,14 @@ static void launch_core(struct zt_server *server, const char *command) {
 	server->loading_since = server->launch_ms;
 	wlr_log(WLR_INFO, "launched '%s' as %d", command, pid);
 	/* turnstile: Start swings away now, the app swings in when it maps */
-	start_turn(server, true, 0);
+	if (!desk_on(server)) start_turn(server, true, 0);
 	wl_event_source_timer_update(server->launch_timer, LAUNCH_WAIT_MS);
 }
 
 /* Whether a launch from landscape Start opens with the flip: an app that
  * turns (an upright-only one turns the screen upright and opens as such) */
 static bool launch_flips(struct zt_server *server, const char *command) {
-	if (!start_land(server) || server->lf_on) {
+	if (!start_land(server) || server->lf_on || desk_on(server)) {
 		return false;
 	}
 	return server->shown ? app_turns(server->shown) : command_turns(command);
@@ -12242,6 +12251,7 @@ static void cf_rebuild(struct zt_server *server, bool snap_split) {
 		snap(server, &server->cf_drop, 0.0f);
 	}
 	float target = n > 0 ? 1.0f : 0.0f;
+	if (desk_on(server)) target = 0;	/* (Desktop Mode: columns, no cover-flow or split) */
 	if (snap_split) {
 		snap(server, &server->split_t, target);
 	} else if (anim_target(server, &server->split_t) != target) {
@@ -12277,6 +12287,7 @@ static void cf_sweep(struct zt_server *server) {
 
 /* A window going for good: no card or title points at it any more. */
 static void cf_forget(struct zt_server *server, struct zt_toplevel *toplevel) {
+	desk_tiling_forget(server, toplevel);
 	for (int i = 0; i < MAX_CARDS; i++) {
 		if (server->cf_band_of[i] == toplevel) {
 			server->cf_band_of[i] = NULL;
@@ -13469,6 +13480,7 @@ static bool waydroid_rewake(struct zt_server *server, struct zt_toplevel *toplev
 static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	struct zt_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
 	struct zt_server *server = toplevel->server;
+	desk_tiling_forget(server, toplevel);
 	if (call_front(server) == toplevel && server->shown == toplevel) {
 		/* the phone gone (its call over, its panels flipped out): what it
 		 * covered comes back as it was, the backdrop gone in the same frame */
@@ -13803,6 +13815,7 @@ static void app_origin(struct zt_toplevel *toplevel, double *x, double *y) {
 
 static struct wlr_surface *surface_at(struct zt_server *server, double x, double y,
 		double *sx, double *sy) {
+	if (desk_on(server)) return desk_surface_at(server, x, y, sx, sy, NULL);
 	if (!server->shown) {
 		return NULL;
 	}
@@ -16801,6 +16814,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		damage(server);
 		return;
 	}
+	if (desk_on(server) && desk_touch_begin(server, p, x, y, time)) return;
 	if (!server->shown) {
 		p->role = ROLE_START;
 		p->index = -1;
@@ -16985,6 +16999,9 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		server->drag_until = now_ms() + 100;
 	}
 	switch (p->role) {
+	case ROLE_DESK_DIV:
+		desk_touch_update(server, p, x, y, time);
+		break;
 	case ROLE_RETRO:
 		if (server->dm) {
 			/* three fingers pushed up together: the launcher's settings */
@@ -17330,6 +17347,9 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		return;
 	}
 	switch (p->role) {
+	case ROLE_DESK_DIV:
+		desk_touch_end(server, p, time);
+		break;
 	case ROLE_RETRO:
 		if (server->dm) {
 			dm_launcher_touch(server->dm, cancelled ? DM_TOUCH_CANCEL : DM_TOUCH_UP,
@@ -22687,6 +22707,8 @@ static void nav_bar_draw(struct zt_server *server, float angle) {
 	}
 }
 
+#include "desk/desk-tiling-draw.c"
+
 static void render_frame(struct zt_server *server) {
 	struct wlr_output *output = server->output->wlr_output;
 	uint32_t now = now_ms();
@@ -22995,7 +23017,7 @@ static void render_frame(struct zt_server *server) {
 	bool dm_lock = retro_on(server) && server->locked;
 	bool app_covers = app && app->mapped && !server->leaving && server->switch_t <= 0.001f &&
 		draw.alpha >= 0.999f && fabsf(draw.angle) < 0.01f && server->app_lift == 0 && !dm_lock &&
-		!server->lf_on && !bd_start;	/* (opening with the flip, Start shows round it) */
+		!server->lf_on && !bd_start && !desk_on(server);	/* (opening with the flip, Start shows round it) */
 	server->plane_surface = NULL;
 	if (app && app->mapped && !dm_lock) {
 		app_origin(app, &draw.ox, &draw.oy);
@@ -23058,6 +23080,9 @@ static void render_frame(struct zt_server *server) {
 			 * flip when there is none: nothing of it left round the app) */
 			server->alpha_mul = 1.0f - LAUNCH_FADE * e - (1.0f - LAUNCH_FADE) * e * (1.0f - server->lf_splash);
 		}
+		/* desk: per-desktop pass (not re-indented) */
+		for (int desk_dk = desk_pass_first(server); desk_dk <= desk_pass_last(server); desk_dk++) {
+		desk_pass_begin(server, desk_dk);
 		if (start_land(server)) {
 			/* the cover-flow's black stage, under it all on its side */
 			cf_stage_draw(server, page_dx);
@@ -23368,6 +23393,8 @@ static void render_frame(struct zt_server *server) {
 					(float)server->menu_layer.ph / server->menu_layer.th);
 			}
 		}
+		desk_pass_end(server, desk_dk);
+		}	/* desk: per-desktop pass */
 	}
 	view_end(server);
 	server->start_t = bd_start_t;
@@ -23385,7 +23412,9 @@ static void render_frame(struct zt_server *server) {
 	 * in the view frame (upright that changes nothing) */
 	view_begin(server);
 
-	if (server->lf_on && start_land(server)) {
+	if (desk_on(server) && desk_columns_draw(server)) {
+		/* Desktop Mode: the desktops' columns (desk/desk-tiling-draw.c) */
+	} else if (server->lf_on && start_land(server)) {
 		lf_draw(server, app, &draw);	/* landscape: the launch flip (Windows 8.1's) */
 	} else if (server->switch_t > 0.001f && server->n_cards > 0) {
 		/* the switcher: the theme's background (black in dark) over whatever
