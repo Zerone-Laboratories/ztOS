@@ -473,6 +473,7 @@ struct zt_pointer_device {
 	struct zt_server *server;
 	struct wlr_pointer *pointer;
 	struct wl_listener motion, motion_absolute, button, destroy;
+	struct wl_listener axis, frame;
 };
 
 /* A pen (a tablet's tool, e.g. the Wacom ISD-V4 on a Fujitsu Stylistic):
@@ -592,6 +593,8 @@ struct frost_strip {
 	GLuint down_tex, down_fbo;	/* the quarter-size picture before its blur */
 };
 static uint32_t frost_frame;	/* counts the frames that drew Start or the list (frost_scan_begin) */
+
+#include "desk/desk-shared.h"
 
 struct zt_server {
 	struct wl_display *wl_display;
@@ -1247,6 +1250,35 @@ struct zt_server {
 
 	struct wl_listener new_output, new_input, new_xdg_toplevel, new_xdg_popup,
 		new_decoration, new_text_input, new_surface, request_set_selection;
+
+	/* ---- Desktop Mode (desk/) ---- */
+	bool desk_avail;		/* config mode = tablet|desktop: the toggle exists */
+	bool desk_mode;			/* on now (config desktop_mode = on|off) */
+	bool desk_mode_cfg_seen;	/* desktop_mode was in the config (else the mode's default) */
+	/* A: pointer, strip */
+	double ptr_vx, ptr_vy;		/* pointer in view points (phys_to_view of pointer_x/y) */
+	bool meta_down;			/* KEY_LEFTMETA/RIGHTMETA held */
+	bool meta_used;			/* a Meta chord happened: Meta's release is not Start */
+	int desk_strip_hover;		/* strip icon under the pointer, -1 */
+	double desk_strip_scroll;
+	/* B: tiling + desktops */
+	struct desk_ws desk_ws[DESK_MAX_WS];
+	int desk_n;			/* desktops that exist (>= 1; the last is always empty) */
+	int desk_cur;			/* the one shown */
+	float desk_y, desk_y_to;	/* slide position in desktops (animated toward desk_cur) */
+	int desk_div_hover;		/* divider under the pointer: column index left of it, -1 */
+	float desk_div_w[DESK_MAX_COLS];	/* each divider's drawn width (animated THIN..W) */
+	uint32_t desk_div_click_ms;	/* last divider click, for the double-click */
+	int desk_div_click_col;
+	struct zt_layer desk_div_layer;	/* B's baked bar, per theme */
+	int desk_div_theme;
+	/* C: status */
+	float desk_st_tilt[ST_CELLS_MAX];	/* each status cell's lean, degrees (animated) */
+	int desk_st_hover;		/* status cell under the pointer, -1 */
+	int desk_shade_entry;		/* enum desk_entry; DESK_ENTRY_NONE = quick actions */
+	struct zt_layer desk_info_layer;	/* the entry's data panel */
+	struct zt_layer desk_ws_layer;		/* the desktop switcher */
+	uint64_t desk_info_sig;
 };
 
 /* ztRetrofit (see "ztRetrofit: the shell's styles") */
@@ -1543,6 +1575,47 @@ static int area_w(struct zt_server *server) {
 static int area_h(struct zt_server *server) {
 	return view_h(server) - inset_top(server) - inset_bottom(server);
 }
+
+static __attribute__((unused)) bool desk_on(struct zt_server *server) {	/* Desktop Mode in effect */
+	return server->desk_avail && server->desk_mode && (server->orient % 180) != 0;
+}
+static __attribute__((unused)) bool desk_input_on(struct zt_server *server) {	/* wheel/Meta work: Tablet or Desktop */
+	return server->desk_avail;
+}
+/* A (desk/desk-mode.c) */
+static void desk_mode_set(struct zt_server *server, bool on, bool keep);
+static bool desk_key(struct zt_server *server, uint32_t keycode, bool pressed);	/* true: consumed */
+static void desk_hover(struct zt_server *server);	/* pointer moved: calls the two below */
+static bool desk_strip_draw(struct zt_server *server, float angle);	/* true: drew instead of nav */
+static bool desk_strip_touch(struct zt_server *server, int index_px, double px);	/* strip press */
+/* B (desk/desk-tiling.c) */
+static int  desk_count(struct zt_server *server);
+static int  desk_current(struct zt_server *server);
+static void desk_switch(struct zt_server *server, int index);	/* animated slide */
+static float desk_slide(struct zt_server *server);		/* desk_y, for C's indicator */
+static void desk_focus_move(struct zt_server *server, int dx);	/* Meta+Left/Right */
+static void desk_ws_move(struct zt_server *server, int dy);	/* Meta+Up/Down */
+static double desk_start_x(struct zt_server *server);
+static double desk_start_w(struct zt_server *server);
+static struct wlr_surface *desk_surface_at(struct zt_server *server, double x, double y,
+	double *sx, double *sy, struct zt_toplevel **out);
+static bool desk_touch_begin(struct zt_server *server, struct touch_point *p, double x, double y, uint32_t time);
+static bool desk_touch_update(struct zt_server *server, struct touch_point *p, double x, double y, uint32_t time);
+static bool desk_touch_end(struct zt_server *server, struct touch_point *p, uint32_t time);
+static void desk_tiling_hover(struct zt_server *server, double vx, double vy);
+static void desk_tiling_show(struct zt_server *server, struct zt_toplevel *t);	/* placed as a column */
+static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t);
+static bool desk_configure(struct zt_server *server, struct zt_toplevel *t);	/* true: sized here */
+static bool desk_columns_draw(struct zt_server *server);	/* true: drew the apps */
+static void desk_frame_shift(struct zt_server *server, float view_dy);	/* translate the view frame */
+/* C (desk/desk-status.c) */
+static void desk_status_hover(struct zt_server *server, double gx, double gy);	/* glass coordinates */
+static bool desk_status_touch(struct zt_server *server, double gx, double gy);	/* true: consumed */
+static bool desk_status_cell_draw(struct zt_server *server, struct zt_layer *l, int k,
+	float x0, float y0, float x1, float y1, float cx, float cy, float angle, float alpha);
+static void desk_switcher_draw(struct zt_server *server, float angle);
+static bool desk_shade_info_draw(struct zt_server *server);	/* true: drew instead of tiles */
+static void desk_shade_info_bake(struct zt_server *server);
 
 /* Landscape Start beside the apps' cover-flow (see "cover-flow"): the
  * cover-flow is what the apps' area has beyond one portrait screen's width,
@@ -7753,6 +7826,7 @@ static bool on_charger(void) {
  * screen is turned (status_bar_draw): their boxes in the status layer,
  * noted as draw_status draws its row (st_recording). */
 enum { ST_SIGNAL, ST_TECH, ST_WIFI, ST_BT, ST_BATTERY, ST_CLOCK, ST_CELLS };
+_Static_assert(ST_CELLS == ST_CELLS_MAX, "");
 static void st_cell_put(struct zt_server *server, int k, double x0, double y0, double x1, double y1) {
 	if (!server->st_recording && !server->st_lock_recording) {
 		return;
@@ -18482,7 +18556,14 @@ static void pointer_destroy(struct wl_listener *listener, void *data) {
  * It goes through the same code as the touchscreen, which is what makes the
  * shell testable over ssh.
  */
+#include "desk/desk-mode.c"
+#include "desk/desk-tiling.c"
+#include "desk/desk-status.c"
+
 static void ctl_command(struct zt_server *server, char *line) {
+	if (desk_ctl(server, line)) {
+		return;
+	}
 	int id;
 	double x, y;
 	uint32_t t = now_ms();
@@ -24434,6 +24515,10 @@ int main(int argc, char *argv[]) {
 	server.cf_w_flow = CF_SPLIT_DEFAULT;
 	server.cf_w_rail = CF_RAIL_W;
 	server.cf_divider_theme = -1;
+	server.desk_n = 1;
+	server.desk_st_hover = server.desk_strip_hover = server.desk_div_hover = server.desk_div_click_col = -1;
+	server.desk_shade_entry = DESK_ENTRY_NONE;
+	server.desk_div_theme = -1;
 	frame_set(&server);
 	server.shade_wifi = wifi_up();
 	server.shade_pressed = -1;
