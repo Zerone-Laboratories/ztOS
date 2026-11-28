@@ -18629,10 +18629,6 @@ static void pointer_destroy(struct wl_listener *listener, void *data) {
 
 /* ---- control pipe: drive the shell without a finger ---------------------- */
 
-#include "desk/desk-mode.c"
-#include "desk/desk-tiling.c"
-#include "desk/desk-status.c"
-
 /*
  * $XDG_RUNTIME_DIR/ztmetro.ctl takes one command per line, in points:
  *
