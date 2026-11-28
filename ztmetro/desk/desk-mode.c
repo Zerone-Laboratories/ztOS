@@ -13,12 +13,27 @@
  * pointer (its wl_pointer axis). */
 
 #define DESK_WHEEL_PT		15.0	/* one wheel step, points */
-#define DESK_HOVER_MS		150
 
 static void cf_edge(struct zt_server *server, const float pre[16], float cw, float ch, float alpha);
 
 static float g_desk_strip_slant[MAX_CARDS];	/* each strip icon's slant, degrees (animated) */
 static bool g_desk_strip_slant_set;
+static struct zt_toplevel *g_desk_strip_front;	/* the app the strip shows facing forward */
+
+/* The tunnel: m (to its output's plane, z out of it) seen by an eye
+ * DESK_TUNNEL_EYE in front of (vx, vy) of that plane, flattened onto it.
+ * What leans back is drawn smaller and toward (vx, vy), the nearer edge
+ * larger: an icon turned toward the screen's middle is a wall of a tunnel
+ * the screen looks down. Upright (z = 0 throughout), nothing changes. */
+static void desk_tunnel(float m[16], float vx, float vy) {
+	float p[16];
+	mat_identity(p);
+	p[8] = -vx / DESK_TUNNEL_EYE;
+	p[9] = -vy / DESK_TUNNEL_EYE;
+	p[10] = 0.0f;
+	p[11] = -1.0f / DESK_TUNNEL_EYE;
+	mat_mul(m, p, m);
+}
 
 static void desk_mode_set(struct zt_server *server, bool on, bool keep) {
 	if (!server->desk_avail) {
@@ -32,8 +47,19 @@ static void desk_mode_set(struct zt_server *server, bool on, bool keep) {
 	struct zt_toplevel *t;
 	wl_list_for_each(t, &server->toplevels, link) {
 		if (t->mapped) {
-			app_configure(server, t);
+			app_configure(server, t);	/* (Desktop Mode's zoom on or off too) */
 		}
+	}
+	/* Start: smaller tiles in Desktop Mode, its own again in Tablet Mode */
+	if (server->width > 0) {
+		place_tiles(server);
+		draw_start(server);
+		for (int i = 0; i < server->n_tiles; i++) {
+			if (server->tiles[i].live) {
+				tile_faces(server, i);
+			}
+		}
+		set_scroll(server, server->scroll);
 	}
 	server->desk_strip_hover = -1;
 	server->desk_strip_scroll = 0;
@@ -93,24 +119,32 @@ static float desk_strip_slant(struct zt_server *server) {
 	return x + w / 2 > view_w(server) / 2.0f ? DESK_STRIP_SLANT_DEG : -DESK_STRIP_SLANT_DEG;
 }
 
+/* each icon faces forward under the pointer and for the app in front (the
+ * owner, 2026-11-28: the active one simply not turned), the others turned
+ * as walls of the tunnel; turning as a pressed tile comes back up */
 static void desk_strip_hover_set(struct zt_server *server, int hover) {
 	float rest = desk_strip_slant(server);
+	int n = desk_strip_n(server);
 	if (!g_desk_strip_slant_set) {
 		for (int i = 0; i < MAX_CARDS; i++) {
-			g_desk_strip_slant[i] = rest;
+			bool fwd = i == hover || (i < n && server->cf_cards[i] == server->shown);
+			g_desk_strip_slant[i] = fwd ? 0.0f : rest;
 		}
 		g_desk_strip_slant_set = true;
+		g_desk_strip_front = server->shown;
 	}
-	if (hover == server->desk_strip_hover) {
+	if (hover == server->desk_strip_hover && g_desk_strip_front == server->shown) {
 		return;
 	}
-	if (server->desk_strip_hover >= 0 && server->desk_strip_hover < MAX_CARDS) {
-		animate(server, &g_desk_strip_slant[server->desk_strip_hover], rest, DESK_HOVER_MS, 0, false);
-	}
-	if (hover >= 0 && hover < MAX_CARDS) {
-		animate(server, &g_desk_strip_slant[hover], 0.0f, DESK_HOVER_MS, 0, false);
+	for (int i = 0; i < MAX_CARDS; i++) {
+		bool fwd = i == hover || (i < n && server->cf_cards[i] == server->shown);
+		float to = fwd ? 0.0f : rest;
+		if (anim_target(server, &g_desk_strip_slant[i]) != to) {
+			animate_wplog(server, &g_desk_strip_slant[i], to, DESK_TURN_MS, 0, DESK_TURN_LOG);
+		}
 	}
 	server->desk_strip_hover = hover;
+	g_desk_strip_front = server->shown;
 	damage(server);
 }
 
@@ -155,48 +189,32 @@ static bool desk_strip_draw(struct zt_server *server, float angle) {
 	float cx = sx + sw / 2, y0 = desk_strip_y0(server);
 	for (int i = 0; i < n; i++) {
 		struct zt_toplevel *t = server->cf_cards[i];
-		struct zt_layer *l = &server->cf_icon[i];
-		if (!t->mapped || !l->tex || server->cf_icon_of[i] != t) {
+		if (!t->mapped) {
 			continue;
 		}
 		float cy = y0 + i * DESK_STRIP_PITCH + DESK_STRIP_PITCH / 2;
 		if (cy + DESK_STRIP_PITCH < sy || cy - DESK_STRIP_PITCH > sy + sh) {
 			continue;
 		}
-		/* the vanishing point at the icon's own middle, on the glass */
-		double gx, gy;
-		view_to_phys(server, cx, cy, &gx, &gy);
-		server->vp_on = true;
-		server->vp_x = (float)gx;
-		server->vp_y = (float)gy;
-		float sz = DESK_STRIP_ICON, ip[16], m[16];
-		mat_identity(ip);
-		mat_translate(ip, cx, cy);
-		mat_rotate_y(ip, g_desk_strip_slant[i]);
-		mat_translate(ip, -sz / 2, -sz / 2);
-		if (t == server->shown) {
-			/* the app in front: on the accent, a little larger than the icon */
-			float pad = 3.0f, bm[16];
-			memcpy(bm, ip, sizeof(bm));
-			mat_translate(bm, -pad, -pad);
-			mat_scale(bm, sz + 2 * pad, sz + 2 * pad);
-			float tint[3] = { server->tint[0], server->tint[1], server->tint[2] };
-			uint32_t c = server->accent;
-			server->tint[0] = tint[0] * ((c >> 16) & 0xff) / 255.0f;
-			server->tint[1] = tint[1] * ((c >> 8) & 0xff) / 255.0f;
-			server->tint[2] = tint[2] * (c & 0xff) / 255.0f;
-			quad(server, GL_TEXTURE_2D, server->white_tex, bm, 1.0f, false, false, 1.0f, 1.0f);
-			memcpy(server->tint, tint, sizeof(tint));
+		/* its tile (the rail's icon: its glyph on the accent), one rigid
+		 * piece, a wall of the tunnel toward the screen's middle (the app
+		 * in front, and the one under the pointer, flat: facing forward) */
+		struct zt_layer *gl = &server->cf_icon[i];
+		if (!gl->tex || server->cf_icon_of[i] != t) {
+			continue;
 		}
-		memcpy(m, ip, sizeof(m));
+		float sz = DESK_STRIP_ICON, m[16];
+		mat_identity(m);
+		desk_tunnel(m, cx + (g_desk_strip_slant[i] < 0 ? -DESK_TUNNEL_VP : DESK_TUNNEL_VP), cy);
+		mat_translate(m, cx, cy);
+		mat_rotate_y(m, g_desk_strip_slant[i]);
+		mat_translate(m, -sz / 2, -sz / 2);
 		mat_scale(m, sz, sz);
 		server->quad_aa = true;
 		server->quad_mip = server->cf_icon_mip[i];
-		quad(server, GL_TEXTURE_2D, l->tex, m, 1.0f, true, false, (float)l->pw / l->tw, (float)l->ph / l->th);
+		quad(server, GL_TEXTURE_2D, gl->tex, m, 1.0f, true, false, (float)gl->pw / gl->tw, (float)gl->ph / gl->th);
 		server->quad_mip = false;
-		cf_edge(server, ip, sz, sz, CF_EDGE_ALPHA);
 		server->quad_aa = false;
-		server->vp_on = false;
 	}
 	glScissor(box[0], box[1], box[2], box[3]);
 	if (!scissor) {
@@ -235,6 +253,9 @@ static bool desk_key(struct zt_server *server, uint32_t keycode, bool pressed) {
 		return false;
 	}
 	static uint32_t eaten;	/* an arrow taken with Meta: its release too */
+	if (desk_alttab_key(server, keycode, pressed)) {
+		return true;	/* (Alt+Tab's cover-flow) */
+	}
 	if (keycode == KEY_LEFTMETA || keycode == KEY_RIGHTMETA) {
 		if (pressed) {
 			server->meta_down = true;
@@ -275,7 +296,7 @@ static bool desk_key(struct zt_server *server, uint32_t keycode, bool pressed) {
 		bool back;
 		if (desk_on(server)) {
 			struct desk_ws *ws = &server->desk_ws[server->desk_cur];
-			back = ws->focus >= ws->n || !server->shown;	/* Start in front */
+			back = ws->focus >= ws->n || !server->shown || server->shade_open;	/* Start in front, or the panel down */
 		} else {
 			back = !server->shown || server->searching || !server->seat->keyboard_state.focused_surface;
 		}
@@ -406,6 +427,36 @@ static bool desk_ctl(struct zt_server *server, const char *line) {
 		desk_mode_set(server, on, true);
 		return true;
 	}
+	if (sscanf(line, "key %31s", a) == 1 && !strncmp(a, "alt", 3)) {
+		/* alt+tab / alt+shift+tab: Alt pressed and kept down, Tab pressed
+		 * and let go; alt: Alt let go (chooses) */
+		if (!desk_input_on(server)) {
+			return true;
+		}
+		activity(server);
+		if (!strcmp(a, "alt")) {
+			desk_alttab_key(server, KEY_LEFTALT, g_at_alt ? false : true);
+			if (g_at_alt) {
+				desk_alttab_key(server, KEY_LEFTALT, false);
+			}
+			return true;
+		}
+		bool shift = !strcmp(a, "alt+shift+tab");
+		if (!shift && strcmp(a, "alt+tab")) {
+			wlr_log(WLR_INFO, "desk: key %s? (alt+tab, alt+shift+tab, alt)", a);
+			return true;
+		}
+		desk_alttab_key(server, KEY_LEFTALT, true);
+		if (shift) {
+			desk_alttab_key(server, KEY_LEFTSHIFT, true);
+		}
+		desk_alttab_key(server, KEY_TAB, true);
+		desk_alttab_key(server, KEY_TAB, false);
+		if (shift) {
+			desk_alttab_key(server, KEY_LEFTSHIFT, false);
+		}
+		return true;
+	}
 	if (sscanf(line, "key %31s", a) == 1) {
 		uint32_t arrow = 0;
 		if (!strcmp(a, "meta+right")) arrow = KEY_RIGHT;
@@ -478,16 +529,20 @@ static bool desk_ctl(struct zt_server *server, const char *line) {
 		char cols[256] = "";
 		size_t at = 0;
 		for (int i = 0; i < ws->n && at < sizeof(cols) - 32; i++) {
-			at += snprintf(cols + at, sizeof(cols) - at, "%s%s:%.2f", i ? "," : "",
-				ws->col[i] ? app_name(ws->col[i]) : "?", ws->col_w[i]);
+			struct wlr_box *g = ws->col[i] ? &ws->col[i]->xdg_toplevel->base->geometry : NULL;
+			at += snprintf(cols + at, sizeof(cols) - at, "%s%s:%.2f(%.0f;%dx%d)", i ? "," : "",
+				ws->col[i] ? app_name(ws->col[i]) : "?", ws->col_w[i], ws->col_w[i] * area_w(server),
+				g ? g->width : 0, g ? g->height : 0);
 		}
 		wlr_log(WLR_INFO, "desk: on=%d cur=%d n=%d focus=%d cols=%s start_x=%.0f start_w=%.0f div_hover=%d entry=%d"
-			" avail=%d mode=%d strip=%d hover=%d",
+			" avail=%d mode=%d strip=%d hover=%d slant=%.0f,%.0f tilt=%.0f,%.0f,%.0f units=%d alttab=%d/%.2f",
 			desk_on(server), desk_current(server), desk_count(server), ws->focus, cols,
 			desk_on(server) ? desk_start_x(server) : land_start_x(server),
 			desk_on(server) ? desk_start_w(server) : land_start_w(server),
 			server->desk_div_hover, server->desk_shade_entry,
-			server->desk_avail, server->desk_mode, desk_strip_n(server), server->desk_strip_hover);
+			server->desk_avail, server->desk_mode, desk_strip_n(server), server->desk_strip_hover,
+			g_desk_strip_slant[0], g_desk_strip_slant[1], server->desk_st_tilt[0], server->desk_st_tilt[2],
+			server->desk_st_tilt[5], server->units, g_at_open, g_at_t);
 		return true;
 	}
 	if (!strncmp(line, "desk ", 5)) {

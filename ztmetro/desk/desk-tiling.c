@@ -304,12 +304,47 @@ static __attribute__((unused)) void desk_ws_move(struct zt_server *server, int d
 	desk_switch(server, server->desk_cur + dy);
 }
 
-static double desk_start_x(struct zt_server *server) {
-	struct desk_ws *ws = desk_ws_cur(server);
+/* Start is one, not one per desktop: while the desktops slide it travels
+ * with the switch, from its slot on the desktop left to its slot on the one
+ * arrived at (the whole width on an empty one), the apps sliding past it */
+static int desk_slide_from(struct zt_server *server, float *t) {
+	int cur = server->desk_cur;
+	float d = server->desk_y - (float)cur;
+	*t = 1.0f;
+	if (fabsf(d) < 0.001f) {
+		return cur;
+	}
+	int from = d < 0 ? (int)floorf(server->desk_y) : (int)ceilf(server->desk_y);
+	from = from < 0 ? 0 : from >= server->desk_n ? server->desk_n - 1 : from;
+	if (from == cur) {
+		return cur;
+	}
+	float a = fabsf(d) / (float)abs(from - cur);
+	*t = 1.0f - (a > 1.0f ? 1.0f : a);
+	return from;
+}
+static double desk_start_x_of(struct zt_server *server, struct desk_ws *ws) {
 	return area_x(server) + desk_col_x0(server, ws, ws->n) - ws->scroll_x;
 }
+static double desk_start_x(struct zt_server *server) {
+	if (desk_pass_ws >= 0 && desk_pass_ws != server->desk_cur) {
+		return desk_start_x_of(server, desk_ws_cur(server));
+	}
+	float t;
+	struct desk_ws *to = &server->desk_ws[server->desk_cur];
+	struct desk_ws *from = &server->desk_ws[desk_slide_from(server, &t)];
+	double a = desk_start_x_of(server, from), b = desk_start_x_of(server, to);
+	return a + (b - a) * t;
+}
 static double desk_start_w(struct zt_server *server) {
-	return desk_ws_start_w(server, desk_ws_cur(server));
+	if (desk_pass_ws >= 0 && desk_pass_ws != server->desk_cur) {
+		return desk_ws_start_w(server, desk_ws_cur(server));
+	}
+	float t;
+	struct desk_ws *to = &server->desk_ws[server->desk_cur];
+	struct desk_ws *from = &server->desk_ws[desk_slide_from(server, &t)];
+	double a = desk_ws_start_w(server, from), b = desk_ws_start_w(server, to);
+	return a + (b - a) * t;
 }
 
 /* how much smaller a column's app is drawn, and how far right, as app_draw_fit for its column */
@@ -389,10 +424,10 @@ static bool desk_configure(struct zt_server *server, struct zt_toplevel *t) {
 	double colw = desk_find(server, t, &wi, &ci) ?
 		desk_colw(server, &server->desk_ws[wi], ci) : DESK_COL_DEFAULT * area_w(server);
 	double zoom = app_zoom(server, t);
+	app_zoom_tell(server, t, zoom);	/* (Desktop Mode: drawn smaller, with more room) */
 	int w = (int)lround(colw / zoom);
 	double room = (t == server->shown ? app_height(server) : area_h(server)) / zoom;
-	int gw = t->xdg_toplevel->base->geometry.width;
-	int h = (int)(room / (gw > w ? (double)w / gw : 1.0));
+	int h = (int)room;	/* (never taller than the area: a narrower column is not a taller app) */
 	if (h != t->sent_h || w != t->sent_w) {
 		t->sent_h = h;
 		t->sent_w = w;
@@ -407,10 +442,72 @@ static bool desk_configure(struct zt_server *server, struct zt_toplevel *t) {
 	return true;
 }
 
+/* The close mark (owner's item 8): at the top-right of the app's column under
+ * the pointer, faded in on hover; under the pointer itself white on a red
+ * square (the classic close highlight); a
+ * click on it closes the app as the switcher's throw does (card_close).
+ * The pointer's alone: a finger keeps its own ways. */
+#define DESK_CLOSE_SZ		28.0f	/* its square, points */
+#define DESK_CLOSE_DIM		0.55f	/* over the column */
+#define DESK_CLOSE_MS		DESK_DIV_MS
+static float g_desk_close_a[DESK_MAX_COLS];	/* each column's mark (animated 0..1) */
+static int g_desk_close_col = -1;	/* the column the pointer is over, -1 */
+static bool g_desk_close_on;		/* on the mark itself */
+
+static bool desk_close_hit(struct zt_server *server, int c, double x, double y) {
+	struct desk_ws *ws = &server->desk_ws[server->desk_cur];
+	if (c < 0 || c >= ws->n) {
+		return false;
+	}
+	double x1 = area_x(server) + desk_col_x0(server, ws, c) + desk_colw(server, ws, c) - ws->scroll_x;
+	return x >= x1 - DESK_CLOSE_SZ && x < x1 && y >= area_y(server) && y < area_y(server) + DESK_CLOSE_SZ;
+}
+
+static void desk_close_hover(struct zt_server *server, double vx, double vy) {
+	int c = desk_on(server) && fabsf(server->desk_y - (float)server->desk_cur) < 0.02f ?
+		desk_col_at(server, vx, vy) : -1;
+	bool on = desk_close_hit(server, c, vx, vy);
+	if (c == g_desk_close_col && on == g_desk_close_on) {
+		return;
+	}
+	if (g_desk_close_col >= 0 && g_desk_close_col != c && g_desk_close_col < DESK_MAX_COLS) {
+		animate(server, &g_desk_close_a[g_desk_close_col], 0.0f, DESK_CLOSE_MS, 0, false);
+	}
+	if (c >= 0 && c < DESK_MAX_COLS) {
+		animate(server, &g_desk_close_a[c], on ? 1.0f : DESK_CLOSE_DIM, DESK_CLOSE_MS, 0, false);
+	}
+	g_desk_close_col = c;
+	g_desk_close_on = on;
+	damage(server);
+}
+
+/* A pointer press (view x, y) on a close mark: its app closed. */
+static bool desk_close_click(struct zt_server *server, double x, double y) {
+	if (!desk_on(server) || fabsf(server->desk_y - (float)server->desk_cur) > 0.02f) {
+		return false;
+	}
+	struct desk_ws *ws = &server->desk_ws[server->desk_cur];
+	int cc = desk_col_at(server, x, y);
+	if (cc < 0 || !desk_close_hit(server, cc, x, y) || !ws->col[cc]) {
+		return false;
+	}
+	wlr_log(WLR_INFO, "desk: close mark '%s'", app_name(ws->col[cc]));
+	hap(server, HAP_TAP, HG_NAV);
+	card_close(server, ws->col[cc]);
+	g_desk_close_col = -1;	/* (the next motion finds what is under it now) */
+	g_desk_close_on = false;
+	for (int i = 0; i < DESK_MAX_COLS; i++) {
+		g_desk_close_a[i] = 0.0f;
+	}
+	damage(server);
+	return true;
+}
+
 static __attribute__((unused)) void desk_tiling_hover(struct zt_server *server, double vx, double vy) {
 	if (!desk_on(server)) {
 		return;
 	}
+	desk_close_hover(server, vx, vy);
 	int c = desk_div_at(server, vx, vy);
 	/* (one being dragged stays wide) */
 	for (int i = 0; i < MAX_TOUCH; i++) {
@@ -422,10 +519,10 @@ static __attribute__((unused)) void desk_tiling_hover(struct zt_server *server, 
 		return;
 	}
 	if (server->desk_div_hover >= 0 && server->desk_div_hover < DESK_MAX_COLS) {
-		animate(server, &server->desk_div_w[server->desk_div_hover], DESK_DIV_THIN, 150, 0, false);
+		animate(server, &server->desk_div_w[server->desk_div_hover], DESK_DIV_THIN, DESK_DIV_MS, 0, false);
 	}
 	if (c >= 0) {
-		animate(server, &server->desk_div_w[c], DESK_DIV_W, 150, 0, false);
+		animate(server, &server->desk_div_w[c], DESK_DIV_W, DESK_DIV_MS, 0, false);
 	}
 	server->desk_div_hover = c;
 	damage(server);
@@ -445,7 +542,7 @@ static bool desk_touch_begin(struct zt_server *server, struct touch_point *p, do
 		p->role = ROLE_DESK_DIV;
 		p->index = c;
 		p->scroll0 = ws->col_w[c];
-		animate(server, &server->desk_div_w[c], DESK_DIV_W, 150, 0, false);
+		animate(server, &server->desk_div_w[c], DESK_DIV_W, DESK_DIV_MS, 0, false);
 		return true;
 	}
 	c = desk_col_at(server, x, y);
@@ -549,7 +646,7 @@ static bool desk_touch_end(struct zt_server *server, struct touch_point *p, uint
 	p->role = ROLE_NONE;
 	/* thin again unless the pointer is still over it */
 	if (server->desk_div_hover != c) {
-		animate(server, &server->desk_div_w[c], DESK_DIV_THIN, 150, 0, false);
+		animate(server, &server->desk_div_w[c], DESK_DIV_THIN, DESK_DIV_MS, 0, false);
 	}
 	damage(server);
 	return true;

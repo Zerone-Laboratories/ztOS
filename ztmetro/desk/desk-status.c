@@ -62,11 +62,13 @@ static void desk_status_hover(struct zt_server *server, double gx, double gy) {
 	if (hit == server->desk_st_hover) {
 		return;
 	}
+	/* (turning as a pressed tile comes back up: TiltUp) */
 	if (server->desk_st_hover >= 0) {
-		animate(server, &server->desk_st_tilt[server->desk_st_hover], DESK_ST_TILT_DEG, DESK_ST_TILT_MS, 0, false);
+		animate_wplog(server, &server->desk_st_tilt[server->desk_st_hover], DESK_ST_TILT_DEG, DESK_ST_TILT_MS, 0,
+			DESK_TURN_LOG);
 	}
 	if (hit >= 0) {
-		animate(server, &server->desk_st_tilt[hit], 0.0f, DESK_ST_TILT_MS, 0, false);
+		animate_wplog(server, &server->desk_st_tilt[hit], 0.0f, DESK_ST_TILT_MS, 0, DESK_TURN_LOG);
 	}
 	server->desk_st_hover = hit;
 	damage(server);
@@ -94,6 +96,16 @@ static void desk_layer_part(struct zt_server *server, struct zt_layer *layer, fl
 	server->uv_off[0] = server->uv_off[1] = 0;
 }
 
+/* A status icon's tunnel (desk_tunnel), on the glass: its vanishing point
+ * DESK_TUNNEL_VP toward the screen's middle from the icon's middle (gx, gy),
+ * the status bar being the view's left wall. */
+static void desk_st_tunnel_at(struct zt_server *server, float m[16], float gx, float gy) {
+	double vx, vy, px, py;
+	phys_to_view(server, gx, gy, &vx, &vy);
+	view_to_phys(server, vx + DESK_TUNNEL_VP, vy, &px, &py);
+	desk_tunnel(m, (float)px, (float)py);
+}
+
 /* A glyph group as bar_cell_quad draws it, turned upright by `angle` and then
  * leaned `lean` degrees about its own upright vertical: positive faces the
  * screen's right (as the rail's RAIL_SLANT_DEG faces Start), seen from in
@@ -102,23 +114,16 @@ static void desk_cell_leaned(struct zt_server *server, struct zt_layer *layer, f
 		float x1, float y1, float cx, float cy, float angle, float lean, float fit, float alpha) {
 	float m[16];
 	mat_identity(m);
+	desk_st_tunnel_at(server, m, cx, cy);	/* (a wall of the tunnel: its own eye, near) */
 	mat_translate(m, cx, cy);
 	mat_rotate_z(m, angle);
 	mat_rotate_y(m, lean);
 	mat_scale(m, fit, fit);
 	mat_translate(m, -(fminf(x1, (float)layer->w) - fmaxf(x0, 0.0f)) / 2,
 		-(fminf(y1, (float)layer->h) - fmaxf(y0, 0.0f)) / 2);
-	bool vp = server->vp_on;
-	float vx = server->vp_x, vy = server->vp_y;
-	server->vp_on = true;
-	server->vp_x = cx;
-	server->vp_y = cy;
 	server->quad_aa = true;
 	desk_layer_part(server, layer, x0, y0, x1, y1, m, alpha);
 	server->quad_aa = false;
-	server->vp_on = vp;
-	server->vp_x = vx;
-	server->vp_y = vy;
 }
 
 static bool desk_status_cell_draw(struct zt_server *server, struct zt_layer *l, int k,
@@ -199,6 +204,18 @@ static float desk_sw_layout(struct zt_server *server, float *first) {
 	return pitch;
 }
 
+/* Where desktop slot k (0 the top one, fractional while sliding) sits along
+ * the bar (the glass's x): the desktops read top to bottom in the VIEW, the
+ * one above above, whichever way the glass's x runs in it (turned 90, the
+ * glass's x runs up the view). */
+static float desk_sw_at(struct zt_server *server, float first, float pitch, int n, float k) {
+	double ax, ay, bx, by;
+	phys_to_view(server, 0, 0, &ax, &ay);
+	phys_to_view(server, 1, 0, &bx, &by);
+	bool down = by - ay >= 0.0;	/* the glass's x runs down the view */
+	return first + pitch * (down ? k : (float)(n - 1) - k);
+}
+
 static void desk_switcher_draw(struct zt_server *server, float angle) {
 	if (!desk_on(server) || server->locked) {
 		return;
@@ -215,11 +232,11 @@ static void desk_switcher_draw(struct zt_server *server, float angle) {
 	for (int i = 0; i < n; i++) {
 		g_cell_fit = fit;
 		bar_cell_quad(server, l, (float)(i * DESK_SW_DIG_W), 0, (float)((i + 1) * DESK_SW_DIG_W),
-			(float)DESK_SW_DIG_H, first + pitch * i, cy, angle, i == cur ? 1.0f : 0.4f);
+			(float)DESK_SW_DIG_H, desk_sw_at(server, first, pitch, n, (float)i), cy, angle, i == cur ? 1.0f : 0.4f);
 	}
 	/* the mark: beside the numeral shown (toward the content: the glass's
 	 * bottom of the bar), riding the slide between two */
-	float at = first + pitch * fminf(fmaxf(desk_slide(server), 0.0f), (float)(n - 1));
+	float at = desk_sw_at(server, first, pitch, n, fminf(fmaxf(desk_slide(server), 0.0f), (float)(n - 1)));
 	float mx = (float)(DESK_SW_DIG_W * DESK_MAX_WS + 1);
 	/* the numeral's upright "below" is, turned, along the glass: put the mark
 	 * at the bar's inner edge, a mark across the bar there */
@@ -243,7 +260,10 @@ static int desk_switcher_index(struct zt_server *server, double gx, double gy) {
 	n = n < 1 ? 1 : n > DESK_MAX_WS ? DESK_MAX_WS : n;
 	float first, pitch = desk_sw_layout(server, &first);
 	int i = (int)floorf((float)(gx - (first - pitch / 2)) / pitch);
-	return i >= 0 && i < n ? i : -1;
+	if (i < 0 || i >= n) {
+		return -1;
+	}
+	return (int)lroundf(desk_sw_at(server, 0.0f, 1.0f, n, (float)i));	/* (the slot there is that desktop's) */
 }
 static bool desk_switcher_hit(struct zt_server *server, double gx, double gy) {
 	return desk_switcher_index(server, gx, gy) >= 0;
@@ -736,7 +756,7 @@ static void desk_shade_info_bake(struct zt_server *server) {
 		/* a new entry: its lines come in again */
 		g_info_baked = e;
 		g_info_t = 0.0f;
-		g_info_ms = 300 + 80 * (DESK_INFO_BANDS - 1);
+		g_info_ms = (uint32_t)(TILE_ROW_MS * (DESK_INFO_BANDS - 1) + TILE_OUT_LIFE_MS);
 		animate(server, &g_info_t, 1.0f, g_info_ms, 0, true);
 		wlr_log(WLR_INFO, "desk-status: entry %d shown", e);
 	}
@@ -805,8 +825,9 @@ static bool desk_shade_info_draw(struct zt_server *server) {
 		if (b1 <= b0) {
 			continue;
 		}
-		float k = fminf(1.0f, fmaxf(0.0f, (T - 80.0f * i) / 300.0f));
-		float e = 1.0f - (1.0f - k) * (1.0f - k) * (1.0f - k);	/* ease out */
+		/* the turnstile's schedule: a row after the one before, each on the launch's curve */
+		float k = fminf(1.0f, fmaxf(0.0f, (T - TILE_ROW_MS * i) / TILE_OUT_LIFE_MS));
+		float e = cubic_bezier(LAUNCH_BEZIER_X1, LAUNCH_BEZIER_Y1, LAUNCH_BEZIER_X2, LAUNCH_BEZIER_Y2, k);
 		float m[16];
 		mat_identity(m);
 		mat_translate(m, ox + (float)rx, (float)ry + b0);
@@ -863,9 +884,15 @@ static bool desk_status_touch(struct zt_server *server, double gx, double gy) {
 	return false;
 }
 
-/* status open wifi|battery|bt|clock|signal|tech|none */
+/* status open wifi|battery|bt|clock|signal|tech|none, status close */
 static bool desk_ctl_status(struct zt_server *server, const char *line) {
 	char what[16];
+	if (strcmp(line, "status close") == 0) {
+		shade_set_open(server, false);
+		wlr_log(WLR_INFO, "desk-status: panel up");
+		damage(server);
+		return true;
+	}
 	if (sscanf(line, "status open %15s", what) != 1) {
 		return false;
 	}

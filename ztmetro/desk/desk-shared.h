@@ -10,14 +10,33 @@
 #define DESK_DIV_W		CF_DIVIDER_W	/* hovered or dragged: today's size (11) */
 #define DESK_DIV_HIT		10.0f	/* pointer/finger reach either side */
 #define DESK_DCLICK_MS		400	/* two clicks on the divider */
-#define DESK_SLIDE_MS		350	/* desktop switch */
-#define DESK_SCROLL_MS		250	/* column scroll */
-#define DESK_STRIP_ICON		28.0f	/* app icons in the right strip (small) */
+/* motion: only the shell's own (the owner, 2026-11-28): the desktops and the
+ * columns move as the cover-flow's split does, a hover turns an icon as a
+ * pressed tile comes back up (Windows Phone's TiltUp, Log 10) */
+#define DESK_SLIDE_MS		CF_SPLIT_MS	/* desktop switch */
+#define DESK_SCROLL_MS		CF_SPLIT_MS	/* column scroll */
+#define DESK_DIV_MS		CF_MODE_MS	/* the divider growing under the pointer */
+#define DESK_TURN_MS		TILT_OUT_MS	/* an icon turning to face forward, or back */
+#define DESK_TURN_LOG		10.0f
+#define DESK_STRIP_ICON		24.0f	/* app tiles in the right strip (small) */
 #define DESK_STRIP_PITCH	40.0f
-#define DESK_STRIP_SLANT_DEG	(-RAIL_SLANT_DEG)	/* mirrored: faces the screen's left */
-#define DESK_ST_TILT_DEG	35.0f	/* status icons' lean toward the screen's right */
-#define DESK_ST_TILT_MS		150
+/* the tunnel: the strip's glyphs and the status icons are walls of a
+ * tunnel the screen looks down, each turned DESK_TUNNEL_DEG toward the
+ * screen's middle (its inner edge back, its outer edge forward) and seen by
+ * an eye DESK_TUNNEL_EYE in front of a point DESK_TUNNEL_VP inside it from
+ * the icon's middle: a much nearer eye than the screen's own, so that a
+ * small icon's edges run together toward the screen's middle as a
+ * tunnel's walls do (with the eye further in, the near edge's growth
+ * undoes the turn's narrowing and the icon looks flat) */
+#define DESK_TUNNEL_DEG		30.0f	/* gentle (the owner, 2026-11-28: 60 was too much) */
+#define DESK_TUNNEL_EYE		56.0f
+#define DESK_TUNNEL_VP		4.0f
+#define DESK_STRIP_SLANT_DEG	(-DESK_TUNNEL_DEG)	/* the right wall: faces the screen's left */
+#define DESK_ST_TILT_DEG	DESK_TUNNEL_DEG	/* status icons: the left wall, facing the screen's right */
+#define DESK_ST_TILT_MS		DESK_TURN_MS
 #define ST_CELLS_MAX		6
+#define DESK_APP_ZOOM		0.75	/* apps drawn this much smaller in Desktop Mode (more room) */
+#define DESK_UNITS_MORE		2	/* and Start this many small tiles wider: smaller tiles */
 
 /* the glyphs (Segoe MDL2 / Fluent Icons, same codepoints) */
 #define DESK_GLYPH_FONT		"Segoe MDL2 Assets, Segoe Fluent Icons, Segoe UI Symbol"

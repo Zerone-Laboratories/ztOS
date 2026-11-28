@@ -287,6 +287,10 @@ static float g_turn_gap_ms = 170.0f, g_app_in_ms = 520.0f;
 #define BACK_GAP_MS	TURN_GAP_MS	/* black between an app leaving and Start returning: the launch's gap (was 150) */
 #define APP_IN_MS	((uint32_t)g_app_in_ms)	/* an app swinging in from behind */
 #define APP_OUT_MS	250	/* and out, backward: away from the viewer */
+#define LAUNCH_BEZIER_X1	0.2f
+#define LAUNCH_BEZIER_Y1	0.0f
+#define LAUNCH_BEZIER_X2	0.0f
+#define LAUNCH_BEZIER_Y2	1.0f
 #define OSK_MS		200
 #define LAUNCH_WAIT_MS	30000	/* allow cold starts and D-Bus activation to map a window */
 
@@ -404,6 +408,7 @@ struct zt_toplevel {
 	uint32_t awaiting_since;
 	int sent_h;		/* the height it was last asked to take */
 	int sent_w;		/* and the width (the view's content width: see "the view frame") */
+	float zoom_sent;	/* the zoom its fractional scale was set for (app_zoom_tell), 0 none yet */
 	int conf_orient;	/* the orientation that size was for */
 	uint32_t size_serial;	/* the configure that turned it */
 	bool rot_pending;	/* turned and not yet drawn at the new size: shown fitted (app_draw_fit) */
@@ -727,6 +732,7 @@ struct zt_server {
 	bool haptics_enabled;
 	int nav_center_icon;
 	int units;		/* Start: small tiles per row; twice the medium columns */
+	int units_cfg;		/* as the config has it (Desktop Mode adds DESK_UNITS_MORE: place_tiles) */
 
 	/* renderer */
 	EGLDisplay egl_display;
@@ -1583,12 +1589,16 @@ static bool desk_on(struct zt_server *server) {	/* Desktop Mode in effect */
 static bool desk_input_on(struct zt_server *server) {	/* wheel/Meta work: Tablet or Desktop */
 	return server->desk_avail;
 }
+static bool desk_chosen(struct zt_server *server) {	/* Desktop Mode switched on, whatever the orientation */
+	return server->desk_avail && server->desk_mode;
+}
 /* A (desk/desk-mode.c) */
 static void desk_mode_set(struct zt_server *server, bool on, bool keep);
 static bool desk_key(struct zt_server *server, uint32_t keycode, bool pressed);	/* true: consumed */
 static void desk_hover(struct zt_server *server);	/* pointer moved: calls the two below */
 static bool desk_strip_draw(struct zt_server *server, float angle);	/* true: drew instead of nav */
 static bool desk_strip_touch(struct zt_server *server, int index_px, double px);	/* strip press */
+static void desk_tunnel(float m[16], float vx, float vy);	/* the icons' tunnel perspective */
 /* B (desk/desk-tiling.c) */
 static int  desk_count(struct zt_server *server);
 static int  desk_current(struct zt_server *server);
@@ -1609,9 +1619,17 @@ static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t);
 static bool desk_configure(struct zt_server *server, struct zt_toplevel *t);	/* true: sized here */
 static bool desk_columns_draw(struct zt_server *server);	/* true: drew the apps */
 static void desk_frame_shift(struct zt_server *server, float view_dy);	/* translate the view frame */
-static bool desk_ctl_tiling(struct zt_server *server, const char *line);	/* B's ctl lines */
+static void desk_alttab_draw(struct zt_server *server);	/* Alt+Tab's cover-flow (desk-tiling-draw.c) */
+static bool desk_alttab_hides(struct zt_server *server, struct zt_toplevel *t);	/* its card is flying */
+static bool desk_alttab_key(struct zt_server *server, uint32_t keycode, bool pressed);	/* true: taken */
+static bool g_at_alt, g_at_shift;	/* Alt and Shift held (Alt+Tab, desk-tiling-draw.c) */
+static bool g_at_open;	/* Alt+Tab's cover-flow up */
+static float g_at_t;	/* 0 tiled .. 1 on it (animated linear, eased by the launch's curve) */
+static bool desk_ctl_tiling(struct zt_server *server, const char *line);
+static bool desk_close_click(struct zt_server *server, double x, double y);	/* pointer on a close mark */
 /* C (desk/desk-status.c) */
 static void desk_status_hover(struct zt_server *server, double gx, double gy);	/* glass coordinates */
+static void desk_st_tunnel_at(struct zt_server *server, float m[16], float gx, float gy);	/* a status icon's tunnel */
 static bool desk_status_touch(struct zt_server *server, double gx, double gy);	/* true: consumed */
 static bool desk_status_cell_draw(struct zt_server *server, struct zt_layer *l, int k,
 	float x0, float y0, float x1, float y1, float cx, float cy, float angle, float alpha);
@@ -4738,7 +4756,7 @@ static void load_config(struct zt_server *server) {
 	server->scale = 0.0f;	/* automatic: from the panel's width (server_new_output) */
 	server->size_step = 1.0f;
 	server->panel_turn_cfg = -1;
-	server->units = 6;		/* three medium tiles across */
+	server->units = server->units_cfg = 6;		/* three medium tiles across */
 	server->shade_scale = 0.95f;
 	server->shade_dim = 0.6f;
 	server->recede = 1.0f;
@@ -4866,6 +4884,7 @@ static void load_config(struct zt_server *server) {
 			/* medium tiles across: 2, 3 or 4 */
 			int columns = atoi(value);
 			server->units = columns < 2 ? 4 : columns > 4 ? 8 : columns * 2;
+			server->units_cfg = server->units;
 		} else if (strcmp(key, "brightness") == 0) {
 			server->shade_brightness = atoi(value);
 		} else if (strcmp(key, "timeout") == 0) {
@@ -5203,6 +5222,12 @@ static int place_tiles_free(struct zt_server *server, bool *taken, double unit, 
 /* First-fit packing into a grid `units` small tiles wide, the way Start flows.
  * The gutter is 2 % of the width and the side margins twice that. */
 static void place_tiles(struct zt_server *server) {
+	/* Desktop Mode: smaller tiles, more of them across */
+	server->units = server->units_cfg;
+	if (desk_on(server)) {
+		server->units = server->units_cfg + DESK_UNITS_MORE > MAX_UNITS ? MAX_UNITS :
+			server->units_cfg + DESK_UNITS_MORE;
+	}
 	double gutter = round(server->width * 0.02);
 	double margin = 2 * gutter;
 	double unit = (server->width - 2 * margin - (server->units - 1) * gutter) / server->units;
@@ -9022,7 +9047,7 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 		}
 	}
 	double links = shade_links_y(server);
-	if (y >= links - 8 && y < links + 26) {
+	if (server->desk_shade_entry < 0 && y >= links - 8 && y < links + 26) {
 		return x < server->width / 2.0 ? 8 : 9;
 	}
 	if (server->orient == 0 && y >= SHADE_MAX_H - SHADE_HANDLE - 14) {
@@ -9030,7 +9055,7 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 	}
 	/* a notification: only where the list shows through, and where it has
 	 * been scrolled to */
-	if (y >= server->note_top && y < server->note_top + server->note_view) {
+	if (server->desk_shade_entry < 0 && y >= server->note_top && y < server->note_top + server->note_view) {
 		double at = y - server->note_top + server->note_scroll;
 		for (int k = 0; k < server->n_notes; k++) {
 			double from = server->note_ty[k] + (server->note_head[k] ? NOTE_HEAD_H : 0) - 4;
@@ -9438,12 +9463,15 @@ static void draw_shade(struct zt_server *server) {
 	}
 
 	double links = shade_links_y(server);
+	bool desk_entry = server->desk_shade_entry >= 0;	/* desk: an entry's data, nothing else under it */
 	set_rgb(cr, shell_fg_color(server));
+	if (!desk_entry) {
 	draw_icon(cr, "close", 14 + 5, links + 7, 10);
 	draw_text(cr, "CLEAR ALL", FONT_SEMIBOLD, 10, 14 + 18, links, 0, 0, false);
 	double settings_w = text_width("ALL SETTINGS", FONT_SEMIBOLD, 10);
 	draw_text(cr, "ALL SETTINGS", FONT_SEMIBOLD, 10, server->width - 14 - settings_w, links, 0, 0, false);
 	draw_icon(cr, "gear", server->width - 14 - settings_w - 12, links + 7, 12);
+	}
 
 	/* What has been reported (`notify` on the control pipe), as the phone's
 	 * action centre lists it: under each app's name the notifications from
@@ -9451,7 +9479,7 @@ static void draw_shade(struct zt_server *server) {
 	 * text under it. A tap opens one to all of its text, and shuts it. The
 	 * list scrolls: each is a texture of its own (notes_build), moved by the
 	 * GPU. Only a render to files draws them here. */
-	if (server->n_notes == 0) {
+	if (server->n_notes == 0 && !desk_entry) {
 		set_rgb(cr, shell_fg_color(server));
 		draw_text(cr, "No notifications", FONT_LIGHT, 21, 14, links + 44, 0, 0, false);
 	}
@@ -10620,11 +10648,32 @@ static double app_zoom(struct zt_server *server, struct zt_toplevel *toplevel) {
 		return 1.0;
 	}
 	const char *id = toplevel->xdg_toplevel->app_id;
-	if (toplevel->android_runtime || (id && (!strncmp(id, "waydroid.", 9) || !strcmp(id, "Waydroid") ||
-			!strncmp(id, "zt", 2) || !strncmp(id, "zrn", 3)))) {
+	if (toplevel->android_runtime || (id && (!strncmp(id, "waydroid.", 9) || !strcmp(id, "Waydroid")))) {
 		return 1.0;
 	}
-	return server->foreign_zoom > 0.0f ? server->foreign_zoom : FOREIGN_ZOOM_TABLET;
+	/* Desktop Mode: every app (ztOS's own too) drawn smaller, with more room */
+	double desk = desk_on(server) ? DESK_APP_ZOOM : 1.0;
+	if (id && (!strncmp(id, "zt", 2) || !strncmp(id, "zrn", 3))) {
+		return desk;
+	}
+	double z = server->foreign_zoom > 0.0f ? server->foreign_zoom : FOREIGN_ZOOM_TABLET;
+	return z < desk ? z : desk;
+}
+
+/* Tell a window the scale it is drawn at, its pixels one to one on the
+ * glass at that zoom, when that has changed (Desktop Mode on or off). */
+static void app_zoom_tell(struct zt_server *server, struct zt_toplevel *toplevel, double zoom) {
+	if (toplevel->zoom_sent == (float)zoom || !toplevel->xdg_toplevel->base->surface) {
+		return;
+	}
+	if (toplevel->zoom_sent == 0.0f && zoom >= 1.0) {
+		toplevel->zoom_sent = 1.0f;	/* (never told: the output's own scale already) */
+		return;
+	}
+	toplevel->zoom_sent = (float)zoom;
+	wlr_fractional_scale_v1_notify_scale(toplevel->xdg_toplevel->base->surface, server->scale * zoom);
+	wlr_surface_set_preferred_buffer_scale(toplevel->xdg_toplevel->base->surface,
+		(int32_t)ceilf(server->scale * (float)zoom));
 }
 
 static double app_fit(struct zt_server *server, struct zt_toplevel *toplevel) {
@@ -10637,6 +10686,9 @@ static double app_fit(struct zt_server *server, struct zt_toplevel *toplevel) {
 /* The orientation a window is laid out for: the screen's, unless it is
  * upright only (app_turns). */
 static int app_orient(struct zt_server *server, struct zt_toplevel *toplevel) {
+	if (desk_chosen(server)) {
+		return server->orient;	/* Desktop Mode: every app in the desktop's orientation */
+	}
 	return server->orient != 0 && !app_turns(toplevel) ? 0 : server->orient;
 }
 
@@ -10659,6 +10711,7 @@ static void app_configure(struct zt_server *server, struct zt_toplevel *toplevel
 		w = server->width;
 	}
 	double zoom = app_zoom(server, toplevel);
+	app_zoom_tell(server, toplevel, zoom);
 	w = (int)lround(w / zoom);
 	room /= zoom;
 	int gw = toplevel->xdg_toplevel->base->geometry.width;
@@ -11329,7 +11382,8 @@ static void launch(struct zt_server *server, const char *command) {
 	}
 	/* an upright-only app from landscape on a turned panel: the screen
 	 * turns upright at once (rot_target, urgent) */
-	bool upright = g_panel_turn && start_land(server) && !server->lf_on && !command_turns(command);
+	bool upright = g_panel_turn && start_land(server) && !server->lf_on && !command_turns(command) &&
+		!desk_chosen(server);	/* (Desktop Mode: never upright) */
 	launch_core(server, command);
 	if (upright && server->shown && app_turns(server->shown)) {
 		upright = false;
@@ -13602,9 +13656,7 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 			toplevel->sent_w = (int)lround(toplevel->sent_w / zoom);
 			toplevel->sent_h = (int)lround(toplevel->sent_h / zoom);
 			/* its pixels one to one on the glass, drawn at zoom */
-			wlr_fractional_scale_v1_notify_scale(toplevel->xdg_toplevel->base->surface, server->scale * zoom);
-			wlr_surface_set_preferred_buffer_scale(toplevel->xdg_toplevel->base->surface,
-				(int32_t)ceilf(server->scale * (float)zoom));
+			app_zoom_tell(server, toplevel, zoom);
 		}
 		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, toplevel->sent_w, toplevel->sent_h);
 		wlr_xdg_toplevel_set_maximized(toplevel->xdg_toplevel, true);
@@ -16688,6 +16740,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		return;
 	}
 	if (desk_on(server) && id == POINTER_TOUCH_ID && desk_status_touch(server, px, py)) { p->role = ROLE_NONE; return; }	/* desk: a status icon clicked */
+	if (desk_on(server) && id == POINTER_TOUCH_ID && desk_close_click(server, x, y)) { p->role = ROLE_NONE; return; }	/* desk: an app's close mark */
 	if (server->shade_open && py < server->height - NAV_H) {
 		/* the panel is down: its buttons, or a drag to push it back up.
 		 * (The action centre is still drawn on the glass: its points.) */
@@ -21388,6 +21441,9 @@ static void rot_snapshot_draw(struct zt_server *server) {
  * its window), or the one being launched (by its command); else Start, which
  * may. An app swinging out leaves Start in front. */
 static bool rot_front_turns(struct zt_server *server) {
+	if (desk_chosen(server)) {
+		return true;	/* Desktop Mode: no app turns the screen upright */
+	}
 	if (server->shown) {
 		return app_turns(server->shown);
 	}
@@ -21901,7 +21957,7 @@ static void shade_sheet_draw(struct zt_server *server, bool shade_folded) {
 			layer_draw(server, &server->peek_layer, x0, 0, 1.0f);
 		}
 		double win_top = server->note_top, win_end = server->note_top + server->note_view;
-		if (win_end > win_top) {
+		if (win_end > win_top && server->desk_shade_entry < 0) {	/* desk: no notifications under an entry */
 			scissor_view_box(server, c0, c1, (float)win_top, (float)win_end, NULL);
 			for (int k = 0; k < server->n_notes; k++) {
 				struct zt_layer *layer = &server->note_layer[k];
@@ -22224,10 +22280,7 @@ static void cf_divider_draw(struct zt_server *server, float page_dx) {
 #define LAUNCH_RECEDE		0.05f	/* and shrinks back */
 #define LAUNCH_ICON		0.30f	/* the splash's icon, of the box's smaller side */
 #define LAUNCH_ICON_PT		96	/* made this big */
-#define LAUNCH_BEZIER_X1	0.2f
-#define LAUNCH_BEZIER_Y1	0.0f
-#define LAUNCH_BEZIER_X2	0.0f
-#define LAUNCH_BEZIER_Y2	1.0f
+/* (LAUNCH_BEZIER_*: with APP_OUT_MS, at the top: Desktop Mode uses the curve too) */
 #define LAUNCH_HOLD_MS		1000	/* a window that has not redrawn at its size by then: shown fitted */
 
 /* Whether the app can be shown as itself: drawn, ready, and at the size it
@@ -22722,7 +22775,7 @@ static void plug_draw(struct zt_server *server, float angle) {
 	mat_identity(m);
 	mat_translate(m, bx, by);
 	mat_rotate_z(m, angle);
-	if (desk_on(server)) { mat_rotate_y(m, server->desk_st_tilt[ST_BATTERY]); server->vp_on = true; server->vp_x = bx; server->vp_y = by; }	/* desk: leaned with it */
+	if (desk_on(server)) { float lm[16]; mat_identity(lm); desk_st_tunnel_at(server, lm, bx, by); mat_mul(m, lm, m); mat_rotate_y(m, server->desk_st_tilt[ST_BATTERY]); }	/* desk: leaned with it, in its tunnel */
 	float fit = status_cell_fit(server, false, ST_BATTERY);	/* (with its battery) */
 	mat_scale(m, fit, fit);
 	mat_translate(m, server->plug_x - bx, server->plug_y - by);
@@ -23015,6 +23068,9 @@ static void render_frame(struct zt_server *server) {
 	if (!retro_on(server) && !server->splash && !server->sensorhub_fail_screen &&
 			!call_front(server) && server->veil_tex && !server->frost_off) {
 		float app_in = app && app->mapped ? fminf(1.0f, fmaxf(0.0f, draw.alpha)) : 0.0f;
+		if (desk_on(server)) {
+			app_in = 0.0f;	/* desk: Start is always on the screen beside the apps: the bars frost it */
+		}
 		if (server->lf_on && start_land(server)) {
 			/* a launch flip: the bars go opaque as the flip covers Start,
 			 * not when the app's window happens to map */
@@ -23637,7 +23693,7 @@ static void render_frame(struct zt_server *server) {
 		/* the notifications, through the window the list shows in: no
 		 * further down than the panel has been uncovered */
 		double win_top = server->note_top, win_end = fmin(server->note_top + server->note_view, cover);
-		if (win_end > win_top) {
+		if (win_end > win_top && server->desk_shade_entry < 0) {	/* desk: no notifications under an entry */
 			glScissor(0, (int)(win_top * server->scale), px_w, (int)ceil((win_end - win_top) * server->scale));
 			for (int k = 0; k < server->n_notes; k++) {
 				struct zt_layer *layer = &server->note_layer[k];
@@ -23690,6 +23746,7 @@ static void render_frame(struct zt_server *server) {
 		}
 		nav_bar_draw(server, bar_angle);	/* (its buttons turned in place when turned) */
 	}
+	desk_alttab_draw(server);	/* desk: Alt+Tab's cover-flow, over the whole screen */
 	/* the daemon's tree under the logo: over the nav bar's plain strip (it
 	 * reaches lower than the bar's top, as the daemon drew it), under the
 	 * lock that slides down over the splash */
