@@ -17662,6 +17662,8 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 #define TM_FADE_MS	1500
 #define TM_TAP_MM	4.0
 #define TM_TAP_MS	700
+#define TM_HOLD_MS	600	/* a spot is switched off or on only by a press held this long: */
+#define TM_HOLD_MM	3.0	/* (staying this near) a ghost's blip is under 60 ms */
 
 struct ds_spot { double u, v, r; };
 static struct ds_spot g_ds[DS_MAX];
@@ -17682,6 +17684,9 @@ struct tm_contact {
 	double far_mm;		/* the farthest it went from where it started */
 	uint32_t t0, t_up;
 	bool in_spot;		/* it started in a dead spot */
+	int target;		/* what holding it switches: a spot's index, -2 the chosen place, -1 nothing */
+	uint32_t t_down;	/* (now_ms) */
+	bool fired;
 	int n;
 	float tx[TM_TRAIL], ty[TM_TRAIL];	/* its trail, output points, oldest first */
 };
@@ -17699,6 +17704,7 @@ static struct {
 	uint32_t drawn_accent;
 	bool drawn_light;
 	double back_x, back_y, back_w, back_h;	/* "back", in view points */
+	bool near_nav;		/* the last place tapped was refused: its circle on the nav bar */
 } g_tm = { .sel = -1, .drawn_orient = -1 };
 
 static void ds_path(char *out, size_t size) {
@@ -17890,16 +17896,19 @@ static void tm_draw_page(struct zt_server *server) {
 	cairo_set_source_rgb(cr, ink, ink, ink);
 	draw_text(cr, "TOUCH", FONT_SEMIBOLD, 14, left, top, width, 0, false);
 	draw_text(cr, "touch map", FONT_LIGHT, 44, left - 2, top + 20, width, 0, false);
-	char line[160];
-	if (g_tm.sel >= 0) {
-		snprintf(line, sizeof(line), "Tap the filled spot again to switch it back on.");
+	char line[256];
+	if (g_tm.near_nav) {
+		snprintf(line, sizeof(line), "Too close to the navigation bar: a spot there would block its buttons.");
+	} else if (g_tm.sel >= 0) {
+		snprintf(line, sizeof(line), "Press and hold the spot to switch it back on.");
 	} else if (g_tm.cand) {
-		snprintf(line, sizeof(line), "Tap inside the circle again to switch this spot off.");
+		snprintf(line, sizeof(line), "Press and hold inside the circle to switch this spot off.");
 	} else {
 		snprintf(line, sizeof(line), "Every touch is shown here, none ignored. Tap where the screen "
-			"touches itself to switch that spot off; tap a struck spot to turn it back on.");
+			"touches itself, then press and hold there to switch that spot off. Hold a struck spot "
+			"to turn it back on.");
 	}
-	if (g_tm.sel >= 0 || g_tm.cand) {
+	if (g_tm.sel >= 0 || g_tm.cand || g_tm.near_nav) {
 		set_rgb(cr, server->accent);
 	} else {
 		cairo_set_source_rgba(cr, ink, ink, ink, 0.6);
@@ -18034,34 +18043,54 @@ static void tm_tap(struct zt_server *server, double u, double v) {
 		tm_close(server);
 		return;
 	}
+	/* a tap only chooses: switching is a press held (tm_hold), which a
+	 * ghost's blip never is */
+	g_tm.near_nav = false;
 	int s = ds_find(server, u, v, 1.0);
 	if (s >= 0) {
-		if (g_tm.sel == s) {
-			wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f switched back on", g_ds[s].u, g_ds[s].v);
-			g_ds[s] = g_ds[--g_ds_n];
-			g_tm.sel = -1;
-			ds_save();
+		g_tm.sel = s;
+		g_tm.cand = false;
+	} else if (!(g_tm.cand && ds_mm(server, u, v, g_tm.cu, g_tm.cv) <= DS_RADIUS_MM)) {
+		if (py + (DS_RADIUS_MM + 1.0) * ds_ppm(server) >= server->height - NAV_H) {
+			g_tm.near_nav = true;	/* its circle would cover the nav bar's buttons */
+			g_tm.cand = false;
 		} else {
-			g_tm.sel = s;
+			g_tm.cand = true;
+			g_tm.cu = u;
+			g_tm.cv = v;
 		}
-		g_tm.cand = false;
-	} else if (g_tm.cand && ds_mm(server, u, v, g_tm.cu, g_tm.cv) <= DS_RADIUS_MM + 1.0) {
-		if (g_ds_n < DS_MAX) {
-			/* where the two taps met, so a ghost's spread is centred */
-			g_ds[g_ds_n++] = (struct ds_spot){ (u + g_tm.cu) / 2, (v + g_tm.cv) / 2, DS_RADIUS_MM };
-			wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f r %.1f mm switched off",
-				g_ds[g_ds_n - 1].u, g_ds[g_ds_n - 1].v, DS_RADIUS_MM);
-			ds_save();
-		}
-		g_tm.cand = false;
-		g_tm.sel = -1;
-	} else {
-		g_tm.cand = true;
-		g_tm.cu = u;
-		g_tm.cv = v;
 		g_tm.sel = -1;
 	}
 	tm_dirty(server);
+}
+
+/* A press held still inside a spot or the chosen place: switched. */
+static void tm_hold(struct zt_server *server, struct tm_contact *c) {
+	c->fired = true;
+	if (c->target >= 0 && c->target < g_ds_n) {
+		int s = c->target;
+		wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f switched back on (held)", g_ds[s].u, g_ds[s].v);
+		g_ds[s] = g_ds[--g_ds_n];
+		ds_save();
+	} else if (c->target == -2 && g_tm.cand && g_ds_n < DS_MAX) {
+		g_ds[g_ds_n++] = (struct ds_spot){ g_tm.cu, g_tm.cv, DS_RADIUS_MM };
+		wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f r %.1f mm switched off (held)",
+			g_tm.cu, g_tm.cv, DS_RADIUS_MM);
+		ds_save();
+	}
+	g_tm.cand = false;
+	g_tm.sel = -1;
+	tm_dirty(server);
+}
+
+/* how far into its hold a contact is, 0..1; -1 not holding anything */
+static float tm_hold_t(struct zt_server *server, struct tm_contact *c, uint32_t now) {
+	if (c->up || c->fired || c->target == -1 || c->far_mm > TM_HOLD_MM) {
+		return -1;
+	}
+	(void)server;
+	float t = (float)(uint32_t)(now - c->t_down) / TM_HOLD_MS;
+	return t > 1 ? 1 : t;
 }
 
 /* Every contact of a touchscreen comes through here, in the device's own
@@ -18080,6 +18109,11 @@ static void ti_down(struct zt_server *server, int32_t id, double u, double v, ui
 			c->v0 = v;
 			c->t0 = time;
 			c->in_spot = ds_find(server, u, v, 0) >= 0;
+			c->t_down = now_ms();
+			c->target = ds_find(server, u, v, 1.0);
+			if (c->target < 0) {
+				c->target = g_tm.cand && ds_mm(server, u, v, g_tm.cu, g_tm.cv) <= DS_RADIUS_MM ? -2 : -1;
+			}
 			tm_point(server, c, u, v);
 		}
 		return;
@@ -18133,7 +18167,7 @@ static void ti_up(struct zt_server *server, int32_t id, uint32_t time, bool canc
 	if (c) {
 		c->up = true;
 		c->t_up = now_ms();
-		if (!cancelled && c->far_mm < TM_TAP_MM && (uint32_t)(time - c->t0) < TM_TAP_MS) {
+		if (!cancelled && !c->fired && c->far_mm < TM_TAP_MM && (uint32_t)(time - c->t0) < TM_TAP_MS) {
 			tm_tap(server, c->u, c->v);
 		}
 		damage(server);
@@ -18188,6 +18222,17 @@ static void touches_draw(struct zt_server *server) {
 			}
 			for (int k = 0; k < c->n; k++) {
 				mark_draw(server, &g_tm.disc, c->tx[k], c->ty[k], 6, a * (0.15f + 0.6f * k / c->n));
+			}
+			float ht = tm_hold_t(server, c, now);
+			if (ht >= 0) {
+				/* the hold filling: a disc growing to the spot's size */
+				double full = DS_RADIUS_MM * 2 * ds_ppm(server);
+				mark_draw(server, &g_tm.ring, c->tx[c->n - 1], c->ty[c->n - 1], full + 8, a * 0.5f);
+				mark_draw(server, &g_tm.disc, c->tx[c->n - 1], c->ty[c->n - 1], full * ht, a * 0.9f);
+				if (ht >= 1) {
+					tm_hold(server, c);
+				}
+				fading = true;	/* (frames until it is done) */
 			}
 			struct zt_layer *head = c->in_spot ? &g_tm.ring : &g_tm.disc;
 			mark_draw(server, head, c->tx[c->n - 1], c->ty[c->n - 1], 28, a * 0.9f);

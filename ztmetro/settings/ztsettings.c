@@ -31,6 +31,7 @@
 #include <sys/sysinfo.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/inotify.h>
 
 #include <cairo.h>
 #include <dirent.h>
@@ -950,7 +951,33 @@ static int touch_spots(void) {
 	return n;
 }
 
+/* The count follows the file: the touch map changes it while Settings is
+ * behind, and the page is drawn again when it does. */
+static void touch_changed(int fd, void *data) {
+	(void)data;
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	while (read(fd, buf, sizeof(buf)) > 0) {}
+	zmc_redraw();
+}
+
+static void touch_watch(void) {
+	static bool watching;
+	if (watching) return;
+	watching = true;
+	char dir[512];
+	const char *home = getenv("HOME");
+	snprintf(dir, sizeof(dir), "%s/.config/ztmetro", home ? home : "");
+	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (fd < 0) return;
+	if (inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE) < 0) {
+		close(fd);
+		return;
+	}
+	zmc_watch_fd(fd, touch_changed, NULL);
+}
+
 static const char *touch_summary(char *out, size_t size) {
+	touch_watch();
 	int n = touch_spots();
 	if (n) snprintf(out, size, "%d spot%s switched off%s", n, n == 1 ? "" : "s", app.dev_touches ? ", touches shown" : "");
 	else snprintf(out, size, app.dev_touches ? "touches shown" : "show touches, switch off spots");
@@ -959,6 +986,7 @@ static const char *touch_summary(char *out, size_t size) {
 
 static double draw_touch(cairo_t *cr) {
 	double y = zmc_header(cr, "touch");
+	touch_watch();
 	y = zmc_switch(cr, y, "Show touches", app.dev_touches, ACT_DEV_TOUCHES);
 	cairo_set_source_rgb(cr, .6, .6, .6);
 	y += zmc_text(cr, "A dot under every finger, over every app. A touch the screen is ignoring is drawn as a ring.",
