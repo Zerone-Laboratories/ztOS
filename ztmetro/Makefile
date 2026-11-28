@@ -83,8 +83,8 @@ passcoded/zrn-passcoded: passcoded/zrn-passcoded.c passcoded/passcode-proto.h zt
 passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
 
-settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
-	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c $(CORE) $(APP_LIBS)
+settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
+	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) -lz
 
 devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devtest/zrndevtest.c $(CORE) $(APP_LIBS)

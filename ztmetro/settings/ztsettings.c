@@ -87,6 +87,7 @@ enum page {
 	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
 	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
+	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
 };
 
 enum action {
@@ -104,6 +105,9 @@ enum action {
 	ACT_WALL,		/* arg: 0 none, else the photo walls[arg - 1] */
 	ACT_WALL_TARGET,	/* arg: 0 start and lock, 1 start, 2 lock */
 	ACT_WALL_CAT,		/* arg: the category to open (a folder of photos) */
+	ACT_WG_FORM,		/* arg: 0 desktop, 1 mobile pictures to download */
+	ACT_WG_GET,		/* arg: the collection's picture to download and set */
+	ACT_WG_CANCEL,
 	ACT_BT_POWER,
 	ACT_BT_DEVICE,		/* arg: which device: pair, connect or disconnect it */
 	ACT_BT_FORGET,		/* arg: which device */
@@ -1711,6 +1715,8 @@ static double draw_wallpapers(cairo_t *cr) {
 	double y = zmc_header(cr, wall_cat_open >= 0 ? cat_name[wall_cat_open] : "background");
 	y = draw_wall_targets(cr, y);
 	if (wall_cat_open < 0) {
+		y = zmc_entry(cr, y, "download backgrounds", "from KDE, GNOME and Wikimedia Commons",
+			ACT_OPEN_PAGE, PAGE_WALLGET) + 8;
 		y = draw_wall_categories(cr, y);
 		if (n_cats == 0) {
 			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
@@ -1732,6 +1738,24 @@ static double draw_wall_row(cairo_t *cr, double y) {
 	snprintf(detail, sizeof(detail), "%s", slash ? slash + 1 : current);
 	return zmc_entry(cr, y, "background photo", detail, ACT_OPEN_PAGE, PAGE_WALLS) + 24;
 }
+
+/* A photo was added to ~/Pictures/Wallpapers: the picker looks again, its
+ * thumbnails made again, when nothing is being made now (else next time). */
+static void wall_forget(void) {
+	if (wall_pending || wall_ticking || n_walls < 0) return;
+	for (int k = 0; k < n_walls; k++) {
+		if (wall_thumbs[k]) cairo_surface_destroy(wall_thumbs[k]);
+		wall_thumbs[k] = NULL;
+		wall_state[k] = 0;
+	}
+	for (int c = 0; c < MAX_CATS; c++) {
+		if (wall_atlas[c]) cairo_surface_destroy(wall_atlas[c]);
+		wall_atlas[c] = NULL;
+	}
+	n_walls = -1;
+}
+
+#include "wallget.h"
 
 /* The accent picker, as the phone's: four swatches a row, each row a strip
  * that the page change turns in on its own, 33 ms after the one above
@@ -3297,6 +3321,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_THEME: return draw_theme(cr);
 	case PAGE_ACCENTS: return draw_accents(cr);
 	case PAGE_WALLS: return draw_wallpapers(cr);
+	case PAGE_WALLGET: return draw_wallget(cr);
 	case PAGE_NAVIGATION: {
 		static const char *names[] = { "ztMETRO logo", "ZRN text", "Start square", "Four panes", "Circle" };
 		double y = zmc_header(cr, "navigation bar");
@@ -3476,6 +3501,7 @@ static void activate(int action, int arg) {
 		if (arg == PAGE_MAIN || arg == PAGE_APPS) {
 			hub_tab = arg;	/* where back returns to from a page under it */
 		}
+		if (arg == PAGE_WALLGET) wg_start();	/* the network, from here only */
 		if (arg == PAGE_WALLS) {
 			wall_cat_open = -1;	/* opens on the categories */
 			wall_leave_at = 0;
@@ -3534,6 +3560,15 @@ static void activate(int action, int arg) {
 			zmc_turn(1);
 			wall_cat_open = arg;
 		}
+		break;
+	case ACT_WG_FORM:
+		wg_form = arg;
+		break;
+	case ACT_WG_GET:
+		wg_get_one(arg);
+		break;
+	case ACT_WG_CANCEL:
+		g_atomic_int_set(&wg_cancel, 1);
 		break;
 	case ACT_WALL: {
 		const char *path = arg > 0 && arg <= n_walls ? walls[arg - 1] : "";
@@ -4183,6 +4218,10 @@ static bool back(void) {
 		zmc_go(PAGE_THEME, -1);	/* the picker is under the theme page */
 		return true;
 	}
+	if (zmc.page == PAGE_WALLGET) {
+		zmc_go(PAGE_WALLS, -1);
+		return true;
+	}
 	if (zmc.page == PAGE_WALLS) {
 		if (wall_cat_open >= 0) {	/* a category: its photos swivel out, then back to the categories */
 			if (!wall_leave_at) {
@@ -4275,7 +4314,7 @@ static const struct zmc_app settings = {
  * That is how the look is checked without opening the app on the phone. */
 /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
 static const struct { const char *name; enum page page; } pages[] = {
-	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "wallget", PAGE_WALLGET }, { "display", PAGE_DISPLAY },
 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
@@ -4299,6 +4338,7 @@ static int render_to_file(const char *name, const char *path) {
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
+			if (pages[i].page == PAGE_WALLGET) wg_render_prepare();
 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
 			int height = getenv("ZT_RENDER_HEIGHT") ? atoi(getenv("ZT_RENDER_HEIGHT")) : 664;
@@ -4328,6 +4368,7 @@ int main(int argc, char **argv) {
 		int page = page_named(argv[1]);
 		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
+		if (page == PAGE_WALLGET) wg_start();
 		return zmc_run(&settings, page);
 	}
 	if (argc > 1) {
