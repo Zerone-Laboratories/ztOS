@@ -1072,6 +1072,12 @@ struct zt_server {
 	bool osk_app_resizes;
 	double pointer_x, pointer_y;	/* (see zt_pointer_device) */
 	bool pointer_down;
+	/* the mouse's circle (ptr_draw): shown once a mouse moves, gone at a
+	 * finger's touch or when that mouse is unplugged */
+	bool ptr_shown;
+	void *ptr_dev;			/* the pointer that moved last */
+	int ptr_buttons;		/* left 1, right 2, as held */
+	float ptr_size, ptr_alpha;	/* (animated) */
 	float start_t;			/* 0 Start in place, 1 swung away */
 	bool start_back;		/* Start is coming back (bottom rows first) */
 	float return_ms;		/* how long that takes this time, at full speed */
@@ -18095,7 +18101,9 @@ static float tm_hold_t(struct zt_server *server, struct tm_contact *c, uint32_t 
 
 /* Every contact of a touchscreen comes through here, in the device's own
  * 0..1: the map takes it, a dead spot holds it, or the shell has it. */
+static void ptr_hide(struct zt_server *server);
 static void ti_down(struct zt_server *server, int32_t id, double u, double v, uint32_t time) {
+	ptr_hide(server);	/* (a finger: the mouse's circle goes) */
 	double px, py;
 	ds_glass(server, u, v, &px, &py);
 	if (g_tm.open && (!server->screen_on || server->locked)) {
@@ -18184,7 +18192,19 @@ static void ti_up(struct zt_server *server, int32_t id, uint32_t time, bool canc
 }
 
 /* Drawn last, over everything: the map, and the dots of show_touches. */
+static void touches_draw_(struct zt_server *server);
 static void touches_draw(struct zt_server *server) {
+	touches_draw_(server);
+	if (server->ptr_shown && server->screen_on) {
+		/* the mouse's circle, over everything */
+		if (!g_tm.disc.tex) {
+			tm_dirty(server);
+		}
+		mark_draw(server, &g_tm.disc, server->pointer_x, server->pointer_y, server->ptr_size, server->ptr_alpha);
+	}
+}
+
+static void touches_draw_(struct zt_server *server) {
 	if (g_tm.open && (!server->screen_on || server->locked)) {
 		tm_close(server);
 	}
@@ -18307,6 +18327,43 @@ static void touch_destroy(struct wl_listener *listener, void *data) {
 	free(device);
 }
 
+/* The mouse's circle: no cursor is drawn otherwise (the pointer is a finger),
+ * so a mouse moved nowhere to be seen (the owner, 2026-11-28: "show a visible
+ * circle when a mouse is connected with reduced opacity, reduce the size when
+ * pressed left, and increase the size a bit when pressed right, and increase
+ * the opacity"). Points, the circle's width. */
+#define PTR_SIZE	26.0f
+#define PTR_SIZE_LEFT	18.0f
+#define PTR_SIZE_RIGHT	32.0f
+#define PTR_ALPHA	0.35f
+#define PTR_ALPHA_HELD	0.75f
+#define PTR_MS		120
+static void ptr_target(struct zt_server *server) {
+	float size = server->ptr_buttons & 1 ? PTR_SIZE_LEFT : server->ptr_buttons & 2 ? PTR_SIZE_RIGHT : PTR_SIZE;
+	float alpha = server->ptr_buttons ? PTR_ALPHA_HELD : PTR_ALPHA;
+	animate(server, &server->ptr_size, size, PTR_MS, 0, false);
+	animate(server, &server->ptr_alpha, alpha, PTR_MS, 0, false);
+}
+
+static void ptr_show(struct zt_server *server, void *dev) {
+	server->ptr_dev = dev;
+	if (!server->ptr_shown) {
+		server->ptr_shown = true;
+		server->ptr_size = PTR_SIZE;
+		server->ptr_alpha = PTR_ALPHA;
+		ptr_target(server);
+	}
+	damage(server);
+}
+
+static void ptr_hide(struct zt_server *server) {
+	if (server->ptr_shown) {
+		server->ptr_shown = false;
+		server->ptr_buttons = 0;
+		damage(server);
+	}
+}
+
 static void pointer_moved(struct zt_server *server, uint32_t time) {
 	server->pointer_x = server->pointer_x < 0 ? 0 : server->pointer_x > server->width ? server->width : server->pointer_x;
 	server->pointer_y = server->pointer_y < 0 ? 0 : server->pointer_y > server->height ? server->height : server->pointer_y;
@@ -18324,6 +18381,7 @@ static void pointer_motion(struct wl_listener *listener, void *data) {
 	server->pointer_x += du / server->scale;
 	server->pointer_y += dv / server->scale;
 	pointer_moved(server, event->time_msec);
+	ptr_show(server, device);
 }
 
 static void pointer_motion_absolute(struct wl_listener *listener, void *data) {
@@ -18335,16 +18393,23 @@ static void pointer_motion_absolute(struct wl_listener *listener, void *data) {
 	server->pointer_x = u * server->width;
 	server->pointer_y = v * server->height;
 	pointer_moved(server, event->time_msec);
+	ptr_show(server, device);
 }
 
 static void pointer_button(struct wl_listener *listener, void *data) {
 	struct zt_pointer_device *device = wl_container_of(listener, device, button);
 	struct wlr_pointer_button_event *event = data;
 	struct zt_server *server = device->server;
+	bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
+	int bit = event->button == BTN_LEFT ? 1 : event->button == BTN_RIGHT ? 2 : 0;
+	if (bit) {
+		server->ptr_buttons = pressed ? server->ptr_buttons | bit : server->ptr_buttons & ~bit;
+		ptr_show(server, device);
+		ptr_target(server);
+	}
 	if (event->button != BTN_LEFT) {
 		return;
 	}
-	bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
 	if (pressed && !server->pointer_down) {
 		server->pointer_down = true;
 		touch_begin(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, event->time_msec);
@@ -18396,6 +18461,10 @@ static void tablet_destroy(struct wl_listener *listener, void *data) {
 
 static void pointer_destroy(struct wl_listener *listener, void *data) {
 	struct zt_pointer_device *device = wl_container_of(listener, device, destroy);
+	if (device->server->ptr_dev == device) {
+		device->server->ptr_dev = NULL;
+		ptr_hide(device->server);	/* (that mouse unplugged) */
+	}
 	wl_list_remove(&device->motion.link);
 	wl_list_remove(&device->motion_absolute.link);
 	wl_list_remove(&device->button.link);
