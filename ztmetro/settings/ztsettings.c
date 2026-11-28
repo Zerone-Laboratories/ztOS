@@ -31,6 +31,7 @@
 #include <sys/sysinfo.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/inotify.h>
 
 #include <cairo.h>
 #include <dirent.h>
@@ -85,6 +86,8 @@ enum page {
 	PAGE_PASSCODE,	/* the lock screen's passcode (zrn-passcoded): passcodepage.h */
 	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
+	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
+	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
 };
 
 enum action {
@@ -102,6 +105,9 @@ enum action {
 	ACT_WALL,		/* arg: 0 none, else the photo walls[arg - 1] */
 	ACT_WALL_TARGET,	/* arg: 0 start and lock, 1 start, 2 lock */
 	ACT_WALL_CAT,		/* arg: the category to open (a folder of photos) */
+	ACT_WG_FORM,		/* arg: 0 desktop, 1 mobile pictures to download */
+	ACT_WG_GET,		/* arg: the collection's picture to download and set */
+	ACT_WG_CANCEL,
 	ACT_BT_POWER,
 	ACT_BT_DEVICE,		/* arg: which device: pair, connect or disconnect it */
 	ACT_BT_FORGET,		/* arg: which device */
@@ -175,6 +181,8 @@ enum action {
 	ACT_ABOUT_REPO,
 	ACT_IB_MODE,		/* arg: 0 off, 1 shadow, 2 on */
 	ACT_IB_ENGINE,		/* arg: 0 the processor, 1 SCORE */
+	ACT_TOUCH_MAP,		/* the shell's touch map, full screen */
+	ACT_TOUCH_CLEAR,	/* every dead spot switched back on */
 	ACT_QUICK_SLOT,		/* then one for each of the eight places */
 	ACT_QUICK_LAST = ACT_QUICK_SLOT + 7,
 };
@@ -929,6 +937,77 @@ static void cell_load(void) {
 
 static int brightness_now(void);
 
+/* The shell's dead spots: places on the glass whose contacts it does not
+ * pass on (a panel firing ghost touches there). One per line in
+ * ~/.config/ztmetro/touch-deadspots; the shell owns the file, Settings only
+ * counts them and asks the shell (over its pipe) to clear them. */
+static int touch_spots(void) {
+	char path[512];
+	const char *home = getenv("HOME");
+	snprintf(path, sizeof(path), "%s/.config/ztmetro/touch-deadspots", home ? home : "");
+	FILE *f = fopen(path, "r");
+	if (!f) return 0;
+	char line[256];
+	int n = 0;
+	double u, v, r;
+	while (fgets(line, sizeof(line), f)) n += sscanf(line, "%lf %lf %lf", &u, &v, &r) == 3;
+	fclose(f);
+	return n;
+}
+
+/* The count follows the file: the touch map changes it while Settings is
+ * behind, and the page is drawn again when it does. */
+static void touch_changed(int fd, void *data) {
+	(void)data;
+	char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+	while (read(fd, buf, sizeof(buf)) > 0) {}
+	zmc_redraw();
+}
+
+static void touch_watch(void) {
+	static bool watching;
+	if (watching) return;
+	watching = true;
+	char dir[512];
+	const char *home = getenv("HOME");
+	snprintf(dir, sizeof(dir), "%s/.config/ztmetro", home ? home : "");
+	int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+	if (fd < 0) return;
+	if (inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO | IN_DELETE) < 0) {
+		close(fd);
+		return;
+	}
+	zmc_watch_fd(fd, touch_changed, NULL);
+}
+
+static const char *touch_summary(char *out, size_t size) {
+	touch_watch();
+	int n = touch_spots();
+	if (n) snprintf(out, size, "%d spot%s switched off%s", n, n == 1 ? "" : "s", app.dev_touches ? ", touches shown" : "");
+	else snprintf(out, size, app.dev_touches ? "touches shown" : "show touches, switch off spots");
+	return out;
+}
+
+static double draw_touch(cairo_t *cr) {
+	double y = zmc_header(cr, "touch");
+	touch_watch();
+	y = zmc_switch(cr, y, "Show touches", app.dev_touches, ACT_DEV_TOUCHES);
+	cairo_set_source_rgb(cr, .6, .6, .6);
+	y += zmc_text(cr, "A dot under every finger, over every app. A touch the screen is ignoring is drawn as a ring.",
+		FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+	int n = touch_spots();
+	char detail[96];
+	if (n) snprintf(detail, sizeof(detail), "%d spot%s switched off", n, n == 1 ? "" : "s");
+	else snprintf(detail, sizeof(detail), "see every touch, switch off a spot");
+	y = zmc_entry(cr, y, "touch map", detail, ACT_TOUCH_MAP, 0);
+	if (n) y = zmc_entry(cr, y, "turn all spots back on", "the whole screen takes touches again", ACT_TOUCH_CLEAR, 0);
+	cairo_set_source_rgb(cr, .6, .6, .6);
+	y += zmc_text(cr, "If the screen touches itself in one place, open the touch map, tap where it happens and "
+		"switch that spot off. A finger that starts there and moves out still counts.",
+		FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+	return y;
+}
+
 static double draw_main(cairo_t *cr) {
 	double y = zmc_pivot_next(cr, "system", "applications", ACT_OPEN_PAGE, PAGE_APPS);
 	char detail[128], wifi[96];
@@ -944,6 +1023,7 @@ static double draw_main(cairo_t *cr) {
 	snprintf(detail, sizeof(detail), "%d%% brightness, %s timeout",
 		bright_now > 0 ? bright_now : app.brightness, app.timeout_idx == 4 ? "Never" : "1 min");
 	y = zmc_entry(cr, y, "display", detail, ACT_OPEN_PAGE, PAGE_DISPLAY);
+	y = zmc_entry(cr, y, "touch", touch_summary(detail, sizeof(detail)), ACT_OPEN_PAGE, PAGE_TOUCH);
 	y = zmc_entry(cr, y, "passcode", pc_summary(), ACT_OPEN_PAGE, PAGE_PASSCODE);
 
 	wifi_summary(wifi, sizeof(wifi));
@@ -1635,6 +1715,8 @@ static double draw_wallpapers(cairo_t *cr) {
 	double y = zmc_header(cr, wall_cat_open >= 0 ? cat_name[wall_cat_open] : "background");
 	y = draw_wall_targets(cr, y);
 	if (wall_cat_open < 0) {
+		y = zmc_entry(cr, y, "download backgrounds", "from KDE, GNOME and Wikimedia Commons",
+			ACT_OPEN_PAGE, PAGE_WALLGET) + 8;
 		y = draw_wall_categories(cr, y);
 		if (n_cats == 0) {
 			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
@@ -1656,6 +1738,24 @@ static double draw_wall_row(cairo_t *cr, double y) {
 	snprintf(detail, sizeof(detail), "%s", slash ? slash + 1 : current);
 	return zmc_entry(cr, y, "background photo", detail, ACT_OPEN_PAGE, PAGE_WALLS) + 24;
 }
+
+/* A photo was added to ~/Pictures/Wallpapers: the picker looks again, its
+ * thumbnails made again, when nothing is being made now (else next time). */
+static void wall_forget(void) {
+	if (wall_pending || wall_ticking || n_walls < 0) return;
+	for (int k = 0; k < n_walls; k++) {
+		if (wall_thumbs[k]) cairo_surface_destroy(wall_thumbs[k]);
+		wall_thumbs[k] = NULL;
+		wall_state[k] = 0;
+	}
+	for (int c = 0; c < MAX_CATS; c++) {
+		if (wall_atlas[c]) cairo_surface_destroy(wall_atlas[c]);
+		wall_atlas[c] = NULL;
+	}
+	n_walls = -1;
+}
+
+#include "wallget.h"
 
 /* The accent picker, as the phone's: four swatches a row, each row a strip
  * that the page change turns in on its own, 33 ms after the one above
@@ -3213,6 +3313,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_POWER: return draw_power(cr);
 	case PAGE_BOOST: return draw_boost(cr);
 	case PAGE_DEV: return draw_dev(cr);
+	case PAGE_TOUCH: return draw_touch(cr);
 	case PAGE_MAIN: return draw_main(cr);
 	case PAGE_APPS: return draw_apps(cr);
 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
@@ -3220,6 +3321,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_THEME: return draw_theme(cr);
 	case PAGE_ACCENTS: return draw_accents(cr);
 	case PAGE_WALLS: return draw_wallpapers(cr);
+	case PAGE_WALLGET: return draw_wallget(cr);
 	case PAGE_NAVIGATION: {
 		static const char *names[] = { "ztMETRO logo", "ZRN text", "Start square", "Four panes", "Circle" };
 		double y = zmc_header(cr, "navigation bar");
@@ -3399,6 +3501,7 @@ static void activate(int action, int arg) {
 		if (arg == PAGE_MAIN || arg == PAGE_APPS) {
 			hub_tab = arg;	/* where back returns to from a page under it */
 		}
+		if (arg == PAGE_WALLGET) wg_start();	/* the network, from here only */
 		if (arg == PAGE_WALLS) {
 			wall_cat_open = -1;	/* opens on the categories */
 			wall_leave_at = 0;
@@ -3457,6 +3560,15 @@ static void activate(int action, int arg) {
 			zmc_turn(1);
 			wall_cat_open = arg;
 		}
+		break;
+	case ACT_WG_FORM:
+		wg_form = arg;
+		break;
+	case ACT_WG_GET:
+		wg_get_one(arg);
+		break;
+	case ACT_WG_CANCEL:
+		g_atomic_int_set(&wg_cancel, 1);
 		break;
 	case ACT_WALL: {
 		const char *path = arg > 0 && arg <= n_walls ? walls[arg - 1] : "";
@@ -3727,6 +3839,17 @@ static void activate(int action, int arg) {
 		app.dev_touches = !app.dev_touches;
 		config_save();
 		break;
+	case ACT_TOUCH_MAP: {
+		char ctl[768];
+		pipe_tell(runtime_file(ctl, sizeof(ctl), "ztmetro.ctl"), "touchmap open\n");
+		break;
+	}
+	case ACT_TOUCH_CLEAR: {
+		char ctl[768];
+		pipe_tell(runtime_file(ctl, sizeof(ctl), "ztmetro.ctl"), "deadspots clear\n");
+		usleep(150000);	/* the shell writes the file; the page counts it again */
+		break;
+	}
 	case ACT_DEV_LOCK:
 		app.dev_lock = !app.dev_lock;
 		config_save();
@@ -4095,6 +4218,10 @@ static bool back(void) {
 		zmc_go(PAGE_THEME, -1);	/* the picker is under the theme page */
 		return true;
 	}
+	if (zmc.page == PAGE_WALLGET) {
+		zmc_go(PAGE_WALLS, -1);
+		return true;
+	}
 	if (zmc.page == PAGE_WALLS) {
 		if (wall_cat_open >= 0) {	/* a category: its photos swivel out, then back to the categories */
 			if (!wall_leave_at) {
@@ -4187,12 +4314,12 @@ static const struct zmc_app settings = {
  * That is how the look is checked without opening the app on the phone. */
 /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
 static const struct { const char *name; enum page page; } pages[] = {
-	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "display", PAGE_DISPLAY },
+	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "wallget", PAGE_WALLGET }, { "display", PAGE_DISPLAY },
 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
-	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },
+	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH },
 };
 
 static int page_named(const char *name) {
@@ -4211,6 +4338,7 @@ static int render_to_file(const char *name, const char *path) {
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
+			if (pages[i].page == PAGE_WALLGET) wg_render_prepare();
 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
 			int height = getenv("ZT_RENDER_HEIGHT") ? atoi(getenv("ZT_RENDER_HEIGHT")) : 664;
@@ -4240,6 +4368,7 @@ int main(int argc, char **argv) {
 		int page = page_named(argv[1]);
 		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
+		if (page == PAGE_WALLGET) wg_start();
 		return zmc_run(&settings, page);
 	}
 	if (argc > 1) {

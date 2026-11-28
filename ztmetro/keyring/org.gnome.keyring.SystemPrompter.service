@@ -1,0 +1,6 @@
+# ztOS: no keyring prompts. ztMETRO has no gcr prompter and opens the
+# keyring itself with the lock's passcode (zrn-keyring); a request that
+# would prompt fails instead of a GTK window. Shadows gcr's file in /usr/share.
+[D-BUS Service]
+Name=org.gnome.keyring.SystemPrompter
+Exec=/bin/false

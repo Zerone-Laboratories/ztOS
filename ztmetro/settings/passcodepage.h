@@ -210,6 +210,34 @@ static void pc_error_note(const char *reply)
 	else snprintf(pc.note, sizeof(pc.note), "%s", msg[0] ? msg : "that didn't work");
 }
 
+/* The session keyring follows the passcode (zrn-keyring, see ztmetro's
+ * keyring_open): old NUL new on a pipe, never on a command line; "" is no
+ * passcode. Twice forked so nothing waits on it. */
+#define ZRN_KEYRING "/usr/local/bin/zrn-keyring"
+static void pc_keyring_change(const char *old, const char *new)
+{
+	if (access(ZRN_KEYRING, X_OK) < 0) return;
+	int p[2];
+	if (pipe2(p, O_CLOEXEC) < 0) return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (fork() == 0) {
+			dup2(p[0], 0);
+			closefrom(3);
+			execl(ZRN_KEYRING, "zrn-keyring", "change", (char *)NULL);
+		}
+		_exit(0);
+	}
+	close(p[0]);
+	if (pid > 0) {
+		size_t a = strlen(old) + 1, b = strlen(new);	/* together under PIPE_BUF */
+		if (write(p[1], old, a) != (ssize_t)a || (b && write(p[1], new, b) != (ssize_t)b))
+			fprintf(stderr, "ztsettings: keyring: could not hand over the passcodes\n");
+		waitpid(pid, NULL, 0);
+	}
+	close(p[1]);
+}
+
 static void pc_finish(const char *note)
 {
 	pc_wipe();
@@ -224,6 +252,9 @@ static void pc_set_done(const char *reply)
 {
 	char code[24];
 	if (pc_ok(reply)) {
+		/* a fresh passcode: the keyring had none; over an old vault, the
+		 * old passcode (a recovery key there will not open it, logged) */
+		pc_keyring_change(pc.step == PC_UNLOCK_OLD ? pc.old : "", pc.first);
 		pc_wipe();
 		pc.typing = false;
 		zmc_keyboard(false);
@@ -261,7 +292,7 @@ static void pc_send_set(const char *unlock, bool archive)
 
 static void pc_change_done(const char *reply)
 {
-	if (pc_ok(reply)) { pc_finish(NULL); return; }
+	if (pc_ok(reply)) { pc_keyring_change(pc.old, pc.first); pc_finish(NULL); return; }
 	pc_begin(PC_OLD);
 	pc_error_note(reply);
 }
@@ -284,7 +315,7 @@ static void pc_old_done(const char *reply)
 
 static void pc_disable_done(const char *reply)
 {
-	if (pc_ok(reply)) { pc_finish(NULL); return; }
+	if (pc_ok(reply)) { pc_keyring_change(pc.typed, ""); pc_finish(NULL); return; }
 	explicit_bzero(pc.typed, sizeof(pc.typed));
 	pc_error_note(reply);
 }
