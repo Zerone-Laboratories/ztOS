@@ -9003,7 +9003,7 @@ static double shade_links_y(struct zt_server *server) {
 /* What is at (x, y) of the panel: 0..7 a quick action, 8 CLEAR ALL,
  * 9 ALL SETTINGS, 10 the bar along the bottom, 20.. a notification, -1 nothing. */
 static int shade_hit(struct zt_server *server, double x, double y) {
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 8 && server->desk_shade_entry < 0; i++) {	/* desk: no actions under an entry's data */
 		double tx, ty, tw, th;
 		shade_tile_rect(server, i, &tx, &ty, &tw, &th);
 		if (x >= tx && x < tx + tw && y >= ty && y < ty + th) {
@@ -9271,6 +9271,7 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
 }
 
 static void draw_shade_tiles(struct zt_server *server) {
+	if (server->desk_shade_entry >= 0) { desk_shade_info_bake(server); return; }	/* desk: an entry's data instead */
 	for (int i = 0; i < 8 && !g_dump_dir; i++) {
 		double x, y, w, h;
 		shade_tile_rect(server, i, &x, &y, &w, &h);
@@ -9297,6 +9298,7 @@ static uint64_t shade_panel_sig_gen(struct zt_server *server, uint64_t gen) {
 	s = s * 31 + (uint64_t)shell_light(server);
 	s = s * 31 + (uint64_t)server->orient;
 	s = s * 31 + (uint64_t)server->width * 7 + (uint64_t)server->height;
+	s = s * 31 + (uint64_t)(server->desk_shade_entry + 1) + server->desk_info_sig;	/* desk */
 	return s | 1;
 }
 static uint64_t shade_panel_sig(struct zt_server *server) {
@@ -9469,6 +9471,7 @@ static void draw_shade(struct zt_server *server) {
 }
 
 static void shade_set_open(struct zt_server *server, bool open) {
+	if (!open) server->desk_shade_entry = DESK_ENTRY_NONE;	/* desk: the quick actions next time */
 	animate(server, &server->shade_h, open ? (float)SHADE_MAX_H : 0.0f, SHADE_MS, 0, false);
 	server->shade_open = open;
 }
@@ -16642,6 +16645,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		p->t_last = time;
 		return;
 	}
+	if (desk_on(server) && id == POINTER_TOUCH_ID && desk_status_touch(server, px, py)) { p->role = ROLE_NONE; return; }	/* desk: a status icon clicked */
 	if (server->shade_open && py < server->height - NAV_H) {
 		/* the panel is down: its buttons, or a drag to push it back up.
 		 * (The action centre is still drawn on the glass: its points.) */
@@ -21830,7 +21834,7 @@ static void shade_sheet_draw(struct zt_server *server, bool shade_folded) {
 			}
 			scissor_view_box(server, c0, c1, 0.0f, h, NULL);
 		}
-		for (int i = 0; i < 8; i++) {
+		for (int i = 0; i < 8 && !desk_shade_info_draw(server); i++) {	/* desk: or the entry's data */
 			struct zt_layer *layer = &server->shade_tile_layer[i];
 			double x, y, tw, th;
 			shade_tile_rect(server, i, &x, &y, &tw, &th);
@@ -22588,11 +22592,12 @@ static float status_cell_fit(struct zt_server *server, bool lock, int k) {
 	return own > wifi && own > 0 ? wifi / own : 1.0f;
 }
 static void status_bar_draw(struct zt_server *server, float angle) {
-	if (fabsf(angle) < 0.01f || retro_on(server)) {
+	if ((fabsf(angle) < 0.01f && !desk_on(server)) || retro_on(server)) {
 		layer_draw(server, &server->status_layer, 0, 0, 1.0f);
 		return;
 	}
 	status_cells_draw(server, false, angle, 1.0f);
+	if (desk_on(server)) desk_switcher_draw(server, angle);	/* desk: the virtual desktops */
 }
 
 /* The status row's glyph groups each turned about its own middle: Start's
@@ -22609,6 +22614,7 @@ static void status_cells_draw(struct zt_server *server, bool lock, float angle, 
 		float x0 = cells[k].x0, y0 = cells[k].y0;
 		float x1 = cells[k].x1, y1 = cells[k].y1;
 		float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+		if (desk_on(server) && !lock && desk_status_cell_draw(server, l, k, x0, y0, x1, y1, cx, cy, angle, alpha)) continue;	/* desk: leaned */
 		if (k == ST_CLOCK) {
 			bar_cell_quad(server, l, x0, y0, x1, y1, cx, cy, angle, (1.0f - two) * alpha);
 			struct zt_layer *c2 = &server->status_clock2;
@@ -22636,12 +22642,14 @@ static void plug_draw(struct zt_server *server, float angle) {
 	mat_identity(m);
 	mat_translate(m, bx, by);
 	mat_rotate_z(m, angle);
+	if (desk_on(server)) { mat_rotate_y(m, server->desk_st_tilt[ST_BATTERY]); server->vp_on = true; server->vp_x = bx; server->vp_y = by; }	/* desk: leaned with it */
 	float fit = status_cell_fit(server, false, ST_BATTERY);	/* (with its battery) */
 	mat_scale(m, fit, fit);
 	mat_translate(m, server->plug_x - bx, server->plug_y - by);
 	mat_scale(m, (float)pl->w, (float)pl->h);
 	quad(server, GL_TEXTURE_2D, pl->tex, m, 1.0f, true, false,
 		(float)pl->pw / pl->tw, (float)pl->ph / pl->th);
+	server->vp_on = false;
 }
 
 /* The nav bar: its three buttons each turned about its own middle, a square
@@ -23555,7 +23563,7 @@ static void render_frame(struct zt_server *server) {
 			}
 			glScissor(0, 0, px_w, px_cover);
 		}
-		for (int i = 0; i < 8; i++) {
+		for (int i = 0; i < 8 && !desk_shade_info_draw(server); i++) {	/* desk: or the entry's data */
 			struct zt_layer *layer = &server->shade_tile_layer[i];
 			double x, y, w, h;
 			shade_tile_rect(server, i, &x, &y, &w, &h);
