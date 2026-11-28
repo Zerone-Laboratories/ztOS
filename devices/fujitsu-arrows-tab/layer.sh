@@ -27,6 +27,11 @@ cpin "$DEVROOT/input/touchguard" "$R/usr/src/zrn-touchguard"
 ch sh -c 'cd /usr/src/zrn-touchguard && make clean >/dev/null 2>&1; make && make install PREFIX=/usr/local'
 rm -rf "$R/usr/src/zrn-touchguard"
 
+# Android only when an Android app is opened (ztMETRO starts it then: mode
+# tablet turns its waydroid_at_boot off), not at login: idle in the
+# background it took this tablet's 3.8 GB to the OOM killer
+rm -f "$R/etc/systemd/user/default.target.wants/ztos-waydroid-boot.service"
+
 # ztOSCOR-U starts the S9's hardware daemons; a PC has none of them
 cat > "$R/etc/ztoscoru/components" <<'COMP'
 # ztOSCOR-U on the Fujitsu ARROWS Tab: no phone hardware daemons (sensors come

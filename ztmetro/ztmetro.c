@@ -603,6 +603,7 @@ struct zt_server {
 	struct zt_output *output;
 	float scale;
 	bool tablet_mode;	/* config `mode = tablet`: other apps drawn smaller (FOREIGN_ZOOM_TABLET) */
+	int waydroid_at_boot_cfg;	/* config `waydroid_at_boot`: 0 unset (on, but off in tablet mode), 1 on, 2 off */
 	float foreign_zoom;	/* config `foreign_zoom`: that size, overriding it (0.5..1) */
 	int panel_turn_cfg;	/* config `panel_turn`: 0, 90, 270, or -1 automatic */
 	float size_step;	/* Settings' display size: 0.875, 1 or 1.125 of the automatic scale */
@@ -4746,6 +4747,14 @@ static void load_config(struct zt_server *server) {
 			 * ztOS's own are given more room and drawn smaller, as on a
 			 * phone's scale they are too zoomed in on a tablet's glass */
 			server->tablet_mode = strcmp(value, "tablet") == 0;
+		} else if (strcmp(key, "waydroid_at_boot") == 0) {
+			/* Android started after the lock screen (on), or only when an
+			 * Android app is opened (off: the tablet's default, its 3.8 GB
+			 * ran out with Android idle in the background; the owner,
+			 * 2026-11-28, "disable waydroid by default only start if a
+			 * waydroid app booted") */
+			server->waydroid_at_boot_cfg = strcmp(value, "on") == 0 || strcmp(value, "true") == 0 ||
+				strcmp(value, "1") == 0 ? 1 : 2;
 		} else if (strcmp(key, "foreign_zoom") == 0) {
 			float z = strtof(value, NULL);
 			server->foreign_zoom = z >= 0.5f && z <= 1.0f ? z : 0.0f;
@@ -11854,6 +11863,8 @@ static void wd_badges_redraw(struct zt_server *server) {
 static int wd_grace_over(void *data);
 
 /* The state now, from what is on the system; the badges follow it */
+static char g_wd_queued[512];	/* an Android app opened while Waydroid was not up: opened once it is */
+static bool wd_at_boot(struct zt_server *server);
 static int wd_eval(struct zt_server *server) {
 	int st;
 	bool session = false;
@@ -11899,12 +11910,28 @@ static int wd_eval(struct zt_server *server) {
 			g_wd_start_ms = 0;
 		}
 		g_wd_state = st;
+		if (st == WD_READY && g_wd_queued[0] && (server->shown || server->locked)) {
+			g_wd_queued[0] = 0;	/* (something else opened meanwhile, or locked: not pulled away from it) */
+		}
+		if (st == WD_READY && g_wd_queued[0]) {
+			/* the Android app that started it, opened now it is up */
+			char command[sizeof(g_wd_queued)];
+			snprintf(command, sizeof(command), "%s", g_wd_queued);
+			g_wd_queued[0] = 0;
+			wlr_log(WLR_INFO, "waydroid: up; opening '%s', which started it", command);
+			launch(server, command);
+		} else if (st == WD_FAILED) {
+			g_wd_queued[0] = 0;
+		}
 	}
 	int badge = st == WD_STARTING ? WD_BADGE_WAIT : st == WD_DOWN || st == WD_FAILED ? WD_BADGE_FAIL :
 		WD_BADGE_NONE;
-	/* (not started yet after the boot: waiting, not failed) */
+	/* (not started yet after the boot: waiting, not failed; started only on
+	 * demand and not yet asked for: nothing wrong at all) */
 	if (st == WD_DOWN && g_wd_pending) {
 		badge = WD_BADGE_WAIT;
+	} else if (st == WD_DOWN && !wd_at_boot(server)) {
+		badge = WD_BADGE_NONE;
 	}
 	if (badge != g_wd_badge) {
 		g_wd_badge = badge;
@@ -11930,6 +11957,10 @@ static int wd_changed(int fd, uint32_t mask, void *data) {
 }
 
 /* At the shell's start: the watches, and the state as it is */
+static bool wd_at_boot(struct zt_server *server) {
+	return server->waydroid_at_boot_cfg ? server->waydroid_at_boot_cfg == 1 : !server->tablet_mode;
+}
+
 static void wd_init(struct zt_server *server) {
 	if (g_nested || access(WD_CONFIG, F_OK) != 0) {
 		g_wd_state = WD_NONE;
@@ -11947,11 +11978,15 @@ static void wd_init(struct zt_server *server) {
 		g_wd_fd = fd;
 		g_wd_source = wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, wd_changed, server);
 	}
-	/* not up: started once the lock screen has settled, the word not given yet */
+	/* not up: started once the lock screen has settled, the word not given
+	 * yet; or, not at boot (waydroid_at_boot), when an Android app is opened */
 	if (!wd_unit_runs(WD_SESSION_UNIT)) {
 		char path[256];
 		unlink(runtime_file(path, sizeof(path), WD_GO_NAME));
-		g_wd_pending = true;
+		g_wd_pending = wd_at_boot(server);
+		if (!g_wd_pending) {
+			wlr_log(WLR_INFO, "waydroid: started only when an Android app is opened (waydroid_at_boot off)");
+		}
 	}
 	wd_eval(server);
 }
@@ -12057,7 +12092,13 @@ static bool wd_launch_blocked(struct zt_server *server, const char *command) {
 	}
 	server->tapped = -1;	/* (the tile springs back) */
 	server->tapped_item = -1;
-	if (st == WD_STARTING) {
+	snprintf(g_wd_queued, sizeof(g_wd_queued), "%s", command);	/* (opened once it is up) */
+	if (st == WD_DOWN && !g_wd_was_ready && !wd_at_boot(server)) {
+		/* started on demand: the first Android app opened */
+		wd_toast(server, WD_MSG_BOOTING);
+		g_wd_start_ms = 0;
+		wd_start(server, "an Android app was opened (not started at boot)");
+	} else if (st == WD_STARTING) {
 		wd_toast(server, WD_MSG_BOOTING);
 		if (g_wd_pending) {
 			wd_start(server, "an Android app was tapped before the start was due");
