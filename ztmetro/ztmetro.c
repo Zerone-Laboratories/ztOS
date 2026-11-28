@@ -1618,6 +1618,8 @@ static void desk_tiling_show(struct zt_server *server, struct zt_toplevel *t);	/
 static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t);
 static bool desk_configure(struct zt_server *server, struct zt_toplevel *t);	/* true: sized here */
 static bool desk_columns_draw(struct zt_server *server);	/* true: drew the apps */
+static bool desk_lf_box(struct zt_server *server, struct zt_toplevel *t, float r[4]);	/* the flip's landing */
+static double desk_fit(struct zt_server *server, struct zt_toplevel *t, double colw, double *dx);
 static void desk_frame_shift(struct zt_server *server, float view_dy);	/* translate the view frame */
 static void desk_alttab_draw(struct zt_server *server);	/* Alt+Tab's cover-flow (desk-tiling-draw.c) */
 static bool desk_alttab_hides(struct zt_server *server, struct zt_toplevel *t);	/* its card is flying */
@@ -11359,8 +11361,8 @@ static void launch_core(struct zt_server *server, const char *command) {
 /* Whether a launch from landscape Start opens with the flip: an app that
  * turns (an upright-only one turns the screen upright and opens as such) */
 static bool launch_flips(struct zt_server *server, const char *command) {
-	if (!start_land(server) || server->lf_on || desk_on(server)) {
-		return false;
+	if (!start_land(server) || server->lf_on) {
+		return false;	/* (Desktop Mode too: the flip lands on the app's column, desk_lf_box) */
 	}
 	return server->shown ? app_turns(server->shown) : command_turns(command);
 }
@@ -18942,6 +18944,21 @@ static void ctl_command(struct zt_server *server, char *line) {
 				app_ready(server, t);
 			}
 		}
+	} else if (strcmp(line, "anims") == 0) {
+		/* what is animating now (a value in the server: its offset there) */
+		uint32_t t = now_ms();
+		for (int i = 0; i < MAX_ANIMS; i++) {
+			struct zt_anim *an = &server->anims[i];
+			if (!an->active) {
+				continue;
+			}
+			ptrdiff_t off = (char *)an->value - (char *)server;
+			bool in = off >= 0 && off < (ptrdiff_t)sizeof(*server);
+			wlr_log(WLR_INFO, "anims: %d %s%td %p %.2f->%.2f %u/%u ms%s", i, in ? "server+" : "",
+				in ? off : (ptrdiff_t)0, (void *)an->value, an->from, an->to, t - an->start,
+				an->duration, an->queued ? " queued" : "");
+		}
+		wlr_log(WLR_INFO, "anims: moving=%d screen_on=%d", server->moving, server->screen_on);
 	} else if (strcmp(line, "clock") == 0) {
         clock_tick(server);
         damage(server);
@@ -22385,8 +22402,8 @@ static void lf_end(struct zt_server *server) {
 	}
 	server->lf_on = false;
 	server->alpha_mul = 1.0f;
-	if (server->shown) {
-		snap(server, &server->start_t, 1.0f);	/* Start is behind the app now */
+	if (server->shown && !desk_on(server)) {
+		snap(server, &server->start_t, 1.0f);	/* Start is behind the app now (Desktop Mode: beside it) */
 	}
 	damage(server);
 }
@@ -22554,9 +22571,24 @@ static void lf_draw(struct zt_server *server, struct zt_toplevel *app, struct ap
 	 * the apps' area (never a mis-sized window's shape) */
 	float x1 = (float)area_x(server), y1 = (float)area_y(server) - server->app_lift;
 	float w1 = (float)area_w(server), h1 = (float)area_h(server);
+	float dbox[4];
+	bool desk = desk_lf_box(server, app, dbox);	/* Desktop Mode: its column */
+	if (desk) {
+		x1 = dbox[0];
+		y1 = dbox[1] - server->app_lift;
+		w1 = dbox[2];
+		h1 = dbox[3];
+	}
 	struct wlr_box *g = app && app->mapped ? &app->xdg_toplevel->base->geometry : NULL;
 	bool given_up = !ready && window && server->lf_splash < 0.999f;	/* (late: shown as it is) */
-	if ((ready || given_up) && g && g->width > 0 && g->height > 0) {
+	if (desk && (ready || given_up) && g && g->width > 0 && g->height > 0) {
+		double dx, fit = desk_fit(server, app, dbox[2], &dx);
+		x1 = (float)(dbox[0] + dx);
+		w1 = (float)(g->width * fit);
+		h1 = (float)(g->height * fit);
+		draw->fit = fit;
+		draw->x = x1;
+	} else if ((ready || given_up) && g && g->width > 0 && g->height > 0) {
 		double dx, fit = app_draw_fit(server, app, &dx);
 		x1 = (float)(area_x(server) + dx);
 		w1 = (float)(g->width * fit);
@@ -23539,7 +23571,11 @@ static void render_frame(struct zt_server *server) {
 	view_begin(server);
 
 	if (desk_on(server) && desk_columns_draw(server)) {
-		/* Desktop Mode: the desktops' columns (desk/desk-tiling-draw.c) */
+		/* Desktop Mode: the desktops' columns (desk/desk-tiling-draw.c),
+		 * and an app opening over them with the launch flip */
+		if (server->lf_on && start_land(server)) {
+			lf_draw(server, app, &draw);
+		}
 	} else if (server->lf_on && start_land(server)) {
 		lf_draw(server, app, &draw);	/* landscape: the launch flip (Windows 8.1's) */
 	} else if (server->switch_t > 0.001f && server->n_cards > 0) {

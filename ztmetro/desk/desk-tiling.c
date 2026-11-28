@@ -27,6 +27,16 @@ static struct desk_ws *desk_ws_cur(struct zt_server *server) {
 	return desk_ws_of(server, desk_pass_ws >= 0 ? desk_pass_ws : server->desk_cur);
 }
 
+/* A column as wide as it goes: the whole apps' area but the divider's
+ * hairline at its right edge (there to be dragged or double-clicked: the
+ * owner, 2026-11-28, an app opens full and is "minimised" by the dots) */
+static float desk_col_full(struct zt_server *server) {
+	double aw = area_w(server);
+	return aw > DESK_DIV_THIN * 2 ? (float)((aw - DESK_DIV_THIN) / aw) : 1.0f;
+}
+/* the width a full column is "minimised" to by a double-click */
+#define DESK_COL_HALF		0.5f
+
 /* a column's width, points */
 static double desk_colw(struct zt_server *server, struct desk_ws *ws, int c) {
 	return ws->col_w[c] * area_w(server);
@@ -197,7 +207,7 @@ static void desk_tiling_show(struct zt_server *server, struct zt_toplevel *t) {
 	memmove(&ws->col_w[at + 1], &ws->col_w[at], (size_t)(ws->n - at) * sizeof(ws->col_w[0]));
 	memmove(&ws->col_w_saved[at + 1], &ws->col_w_saved[at], (size_t)(ws->n - at) * sizeof(ws->col_w_saved[0]));
 	ws->col[at] = t;
-	ws->col_w[at] = DESK_COL_DEFAULT;
+	ws->col_w[at] = desk_col_full(server);	/* (opens full: the owner, 2026-11-28) */
 	ws->col_w_saved[at] = 0;
 	ws->n++;
 	ws->focus = at;
@@ -422,7 +432,7 @@ static bool desk_configure(struct zt_server *server, struct zt_toplevel *t) {
 	}
 	int wi, ci;
 	double colw = desk_find(server, t, &wi, &ci) ?
-		desk_colw(server, &server->desk_ws[wi], ci) : DESK_COL_DEFAULT * area_w(server);
+		desk_colw(server, &server->desk_ws[wi], ci) : desk_col_full(server) * area_w(server);	/* (not placed yet: a new column, full) */
 	double zoom = app_zoom(server, t);
 	app_zoom_tell(server, t, zoom);	/* (Desktop Mode: drawn smaller, with more room) */
 	int w = (int)lround(colw / zoom);
@@ -591,7 +601,8 @@ static bool desk_touch_update(struct zt_server *server, struct touch_point *p, d
 		return true;
 	}
 	float w = (float)(p->scroll0 + (x - p->x0) / area_w(server));
-	w = w < DESK_COL_MIN ? DESK_COL_MIN : w > 1.0f ? 1.0f : w;
+	float full = desk_col_full(server);
+	w = w < DESK_COL_MIN ? DESK_COL_MIN : w > full ? full : w;
 	ws->col_w[c] = w;
 	ws->col_w_saved[c] = 0;
 	/* (the strip holds still under the finger; only kept inside its ends) */
@@ -624,13 +635,17 @@ static bool desk_touch_end(struct zt_server *server, struct touch_point *p, uint
 		wlr_log(WLR_INFO, "desk: divider %d at %.2f", c, ws->col_w[c]);
 		server->desk_div_click_col = -1;
 	} else if (server->desk_div_click_col == c && now - server->desk_div_click_ms <= DESK_DCLICK_MS) {
-		if (ws->col_w_saved[c] > 0) {
-			ws->col_w[c] = ws->col_w_saved[c];
+		/* full and "minimised" (to the width it had before it was made
+		 * full, or half): the owner, 2026-11-28 */
+		float full = desk_col_full(server);
+		if (ws->col_w[c] >= full - 0.01f) {
+			float to = ws->col_w_saved[c] > 0 && ws->col_w_saved[c] < full - 0.01f ? ws->col_w_saved[c] : DESK_COL_HALF;
 			ws->col_w_saved[c] = 0;
-			wlr_log(WLR_INFO, "desk: divider %d double-click restore (%.2f)", c, ws->col_w[c]);
+			ws->col_w[c] = to;
+			wlr_log(WLR_INFO, "desk: divider %d double-click minimise (%.2f)", c, ws->col_w[c]);
 		} else {
 			ws->col_w_saved[c] = ws->col_w[c];
-			ws->col_w[c] = 1.0f;
+			ws->col_w[c] = full;
 			wlr_log(WLR_INFO, "desk: divider %d double-click full", c);
 		}
 		server->desk_div_click_col = -1;

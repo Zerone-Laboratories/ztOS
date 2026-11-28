@@ -4,7 +4,6 @@
 
 #define DESK_MAX_WS		9	/* virtual desktops (niri-style: the used ones + one empty at the bottom) */
 #define DESK_MAX_COLS		16	/* app columns per desktop */
-#define DESK_COL_DEFAULT	0.5f	/* a new column: half the apps' area */
 #define DESK_COL_MIN		0.2f	/* of area_w */
 #define DESK_DIV_THIN		3.0f	/* divider at rest, points */
 #define DESK_DIV_W		CF_DIVIDER_W	/* hovered or dragged: today's size (11) */

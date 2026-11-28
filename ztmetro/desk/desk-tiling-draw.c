@@ -185,7 +185,15 @@ static bool desk_columns_draw(struct zt_server *server) {
 			if (x >= view_w(server) || x + w + DESK_DIV_W <= 0) {
 				continue;
 			}
-			if (t->mapped && !t->awaiting && desk_alttab_hides(server, t)) {
+			if (server->lf_on && t == server->shown) {
+				/* (opening: the launch flip draws it, landing on this
+				 * column: lf_draw, desk_lf_box) */
+				struct app_draw d = { .server = server, .scale = 1.0f, .alpha = 1.0f, .angle = 0.0f };
+				clock_gettime(CLOCK_MONOTONIC, &d.when);
+				if (t->mapped) {
+					wlr_xdg_surface_for_each_surface(t->xdg_toplevel->base, frame_done_surface, &d);
+				}
+			} else if (t->mapped && !t->awaiting && desk_alttab_hides(server, t)) {
 				/* (its card is on Alt+Tab's cover-flow, or flying) */
 				struct app_draw d = { .server = server, .scale = 1.0f, .alpha = 1.0f, .angle = 0.0f };
 				clock_gettime(CLOCK_MONOTONIC, &d.when);
@@ -217,6 +225,30 @@ static bool desk_columns_draw(struct zt_server *server) {
 		}
 	}
 	scissor_restore(&base);
+	return true;
+}
+
+/* Where the launch flip lands in Desktop Mode, view points (x, y, w, h):
+ * the app's column as it will be when the columns have scrolled to it, or,
+ * not placed yet (its window not come), where a new column goes: full, at
+ * the area's left. The flip and the column meet exactly: nothing jumps. */
+static bool desk_lf_box(struct zt_server *server, struct zt_toplevel *t, float r[4]) {
+	if (!desk_on(server)) {
+		return false;
+	}
+	int wi, ci;
+	if (t && desk_find(server, t, &wi, &ci)) {
+		struct desk_ws *ws = &server->desk_ws[wi];
+		r[0] = (float)(area_x(server) + desk_col_x0(server, ws, ci) - ws->scroll_x_to);
+		r[1] = (float)(area_y(server) + (wi - server->desk_cur) * area_h(server));
+		r[2] = (float)desk_colw(server, ws, ci);
+		r[3] = (float)area_h(server);
+		return true;
+	}
+	r[0] = (float)area_x(server);
+	r[1] = (float)area_y(server);
+	r[2] = (float)(desk_col_full(server) * area_w(server));
+	r[3] = (float)area_h(server);
 	return true;
 }
 

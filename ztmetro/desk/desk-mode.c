@@ -133,8 +133,11 @@ static void desk_strip_sync(struct zt_server *server) {
 	float rest = desk_strip_slant(server);
 	for (int k = 0; k < MAX_CARDS; k++) {
 		struct zt_toplevel *t = k < n ? g_desk_strip[k] : NULL;
-		if (k < was_n && was[k] == t) {
-			continue;
+		if ((k < was_n ? was[k] : NULL) == t) {
+			continue;	/* (unchanged: an empty slot snapped on every frame
+					 * was an animation without end, and the shell never
+					 * idle: the landscape photo, made only when idle,
+					 * never came, and Start's tiles had no wallpaper) */
 		}
 		snap(server, &g_desk_strip_slant[k],
 			(t && t == server->shown) || k == server->desk_strip_hover ? 0.0f : rest);
