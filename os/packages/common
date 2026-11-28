@@ -34,6 +34,12 @@ pixman
 gdk-pixbuf2
 # djxl: Settings turns GNOME's .jxl backgrounds into PNG (librsvg does .svg)
 libjxl
+# the Secret Service (org.freedesktop.secrets) for apps that keep secrets
+# (ZapFast, browsers, mail): opened with the lock passcode by zrn-keyring
+gnome-keyring
+gcr
+gcr-4
+libsecret
 playerctl
 noto-fonts
 noto-fonts-emoji

@@ -21,7 +21,7 @@ endif
 all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
 	coru/ztoscoru notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
 	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial \
-	passcoded/zrn-passcoded passcoded/zrn-passcode
+	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring
 
 sounds/ztos-sounds: sounds/ztos-sounds.c
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags libpulse) -o $@ $< $(shell pkg-config --libs libpulse) -lm
@@ -79,6 +79,10 @@ camera/ztcamera: camera/ztcamera.c $(CORE_DEPS)
 # through passcoded/passcode-proto.h
 passcoded/zrn-passcoded: passcoded/zrn-passcoded.c passcoded/passcode-proto.h ztos-user.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcoded.c -lcryptsetup -lcrypto -lpthread
+
+# the session keyring opened with the lock's passcode (needs libsystemd)
+keyring/zrn-keyring: keyring/zrn-keyring.c
+	$(CC) $(CFLAGS) $(WARN) -o $@ keyring/zrn-keyring.c $$(pkg-config --cflags --libs libsystemd)
 
 passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
@@ -268,6 +272,9 @@ install: check-arch
 	install -Dm755 passcoded/zrn-passcode /usr/local/sbin/zrn-passcode
 	install -Dm644 passcoded/zrn-passcoded.service /etc/systemd/system/zrn-passcoded.service
 	install -Dm644 passcoded/README.md /usr/local/share/doc/ztos/zrn-passcode.md
+	install -Dm755 keyring/zrn-keyring /usr/local/bin/zrn-keyring
+	install -Dm644 keyring/org.gnome.keyring.SystemPrompter.service /usr/local/share/dbus-1/services/org.gnome.keyring.SystemPrompter.service
+	install -Dm644 keyring/org.gnome.keyring.PrivatePrompter.service /usr/local/share/dbus-1/services/org.gnome.keyring.PrivatePrompter.service
 	install -Dm755 touchkeyd/ztos-touchkeyd /usr/local/sbin/ztos-touchkeyd
 	install -Dm644 touchkeyd/ztos-touchkeyd.service /etc/systemd/system/ztos-touchkeyd.service
 	install -Dm755 sensord/ztoscsf-sensord /usr/local/sbin/ztoscsf-sensord

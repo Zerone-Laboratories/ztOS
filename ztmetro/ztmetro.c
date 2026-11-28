@@ -937,6 +937,8 @@ struct zt_server {
 	uint32_t pc_status_ms;		/* when that status came */
 	int pc_length;			/* the PIN's length: as many boxes */
 	char pc_typed[72];		/* wiped (explicit_bzero) after every send */
+	char pc_sent[72];		/* the one in check, for the keyring; wiped on the verdict */
+	bool keyring_tried;		/* the keyring was opened (or tried) since the shell started */
 	bool pc_pad, pc_checking, pc_note_err;
 	int pc_pressed;			/* the key lit, -1 none */
 	int pc_fd, pc_status_fd;	/* a verify / a status in flight, -1 none */
@@ -16082,9 +16084,41 @@ static void card_close(struct zt_server *server, struct zt_toplevel *gone) {
  * the view frame (the apps, Start, the keyboard, the banners) goes by (x, y),
  * the same point in the view; the bars, the lock and the action centre's pull
  * go by the glass. Upright the two are the same. */
+/* The session keyring (gnome-keyring's "login") opens with the lock's
+ * passcode, once: the first right passcode, or the first swipe when the
+ * daemon said no passcode is set (then it is unprotected). zrn-keyring gets
+ * the passcode on a pipe, never on its command line; it does nothing where
+ * gnome-keyring is not installed. SIGCHLD is ignored, so it is reaped. */
+#define ZRN_KEYRING "/usr/local/bin/zrn-keyring"
+static void keyring_open(struct zt_server *server, const char *pass) {
+	if (server->keyring_tried || access(ZRN_KEYRING, X_OK) < 0) return;
+	server->keyring_tried = true;
+	int p[2];
+	if (pipe2(p, O_CLOEXEC) < 0) return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		dup2(p[0], 0);
+		closefrom(3);
+		signal(SIGCHLD, SIG_DFL);
+		execl(ZRN_KEYRING, "zrn-keyring", "unlock", (char *)NULL);
+		_exit(127);
+	}
+	close(p[0]);
+	if (pid > 0) {
+		size_t n = strlen(pass);
+		if (n && write(p[1], pass, n) != (ssize_t)n)	/* under PIPE_BUF: never blocks */
+			wlr_log(WLR_ERROR, "keyring: could not hand over the passcode");
+	}
+	close(p[1]);
+	wlr_log(WLR_INFO, "keyring: opening (%s)", pass[0] ? "passcode" : "no passcode, unprotected");
+}
+
 /* The lock opens: the swipe, or a right passcode. The only place the lock
  * is let go. */
 static void lock_open(struct zt_server *server) {
+	if (!server->keyring_tried && !server->pc_required && server->pc_status_ms)
+		keyring_open(server, "");
+	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	server->pc_pad = false;
 	server->pc_checking = false;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
@@ -16261,6 +16295,7 @@ static void pc_pad_close(struct zt_server *server) {
 	if (!server->pc_pad) return;
 	server->pc_pad = false;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	pc_drop(server, true);
 	server->pc_checking = false;
 	animate(server, &server->lock_y, 0.0f, 220, 0, false);
@@ -16275,9 +16310,11 @@ static void pc_verdict(struct zt_server *server, const char *reply) {
 		wlr_log(WLR_INFO, "passcode ok");
 		server->pc_failures = 0;
 		server->pc_locked_until = 0;
+		keyring_open(server, server->pc_sent);
 		lock_open(server);
 		return;
 	}
+	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	if (reply) pc_get(reply, "code", code, sizeof(code));
 	if (reply && (!strcmp(code, "wrong") || !strcmp(code, "locked"))) {
 		pc_take_wait(server, reply);
@@ -16335,6 +16372,7 @@ static int pc_tick(void *data) {
 static void pc_submit(struct zt_server *server) {
 	char msg[128];
 	int len = snprintf(msg, sizeof(msg), "verify\npass=%s", server->pc_typed);
+	memcpy(server->pc_sent, server->pc_typed, sizeof(server->pc_sent));
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	server->pc_fd = len > 0 && len < (int)sizeof(msg) ? pc_send(msg, (size_t)len) : -1;
 	explicit_bzero(msg, sizeof(msg));
