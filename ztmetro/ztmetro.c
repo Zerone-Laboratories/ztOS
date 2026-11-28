@@ -13458,6 +13458,10 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 		damage(server);
 	}
 	if (first_frame) {
+		struct wlr_box *fg = &xdg->geometry;
+		wlr_log(WLR_INFO, "app '%s': first frame %dx%d (buffer %dx%d, scale %d), asked %dx%d",
+			app_name(toplevel), fg->width, fg->height, xdg->surface->current.buffer_width,
+			xdg->surface->current.buffer_height, xdg->surface->current.scale, toplevel->sent_w, toplevel->sent_h);
 		cf_rebuild(server, false);	/* a new card for the cover-flow */
 	} else if (buffer && start_land(server) && !server->shown && server->split_t > 0.001f &&
 			server->start_t < 0.999f) {
@@ -21512,7 +21516,7 @@ static void lf_step(struct zt_server *server) {
 	if (!lf_ready(server, app)) {
 		uint32_t now = now_ms();
 		if (!server->lf_hold_ms) {
-			server->lf_hold_ms = now | 1;
+			server->lf_hold_ms = now ? now : 1;	/* (now | 1 could be a ms ahead: now - it wrapped, and the hold was given up at once) */
 			if (!server->lf_timer) {
 				server->lf_timer = wl_event_loop_add_timer(server->loop, lf_timer_fired, server);
 			}
@@ -21525,8 +21529,9 @@ static void lf_step(struct zt_server *server) {
 			return;	/* held: the splash or the picture stays */
 		}
 		if (server->lf_splash > 0.003f && !animating(server, &server->lf_splash)) {
-			wlr_log(WLR_INFO, "launch: '%s' late: not redrawn at its size %u ms after the flip; shown as it is",
-				app_name(app), now - server->lf_hold_ms);
+			wlr_log(WLR_INFO, "launch: '%s' late: not redrawn at its size %u ms after the flip (%dx%d, asked %dx%d); shown as it is",
+				app_name(app), now - server->lf_hold_ms, app->xdg_toplevel->base->geometry.width,
+				app->xdg_toplevel->base->geometry.height, app->sent_w, app->sent_h);
 		}
 	}
 	if (server->lf_splash > 0.003f) {
