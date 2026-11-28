@@ -85,6 +85,7 @@ enum page {
 	PAGE_PASSCODE,	/* the lock screen's passcode (zrn-passcoded): passcodepage.h */
 	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
+	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
 };
 
 enum action {
@@ -175,6 +176,8 @@ enum action {
 	ACT_ABOUT_REPO,
 	ACT_IB_MODE,		/* arg: 0 off, 1 shadow, 2 on */
 	ACT_IB_ENGINE,		/* arg: 0 the processor, 1 SCORE */
+	ACT_TOUCH_MAP,		/* the shell's touch map, full screen */
+	ACT_TOUCH_CLEAR,	/* every dead spot switched back on */
 	ACT_QUICK_SLOT,		/* then one for each of the eight places */
 	ACT_QUICK_LAST = ACT_QUICK_SLOT + 7,
 };
@@ -929,6 +932,50 @@ static void cell_load(void) {
 
 static int brightness_now(void);
 
+/* The shell's dead spots: places on the glass whose contacts it does not
+ * pass on (a panel firing ghost touches there). One per line in
+ * ~/.config/ztmetro/touch-deadspots; the shell owns the file, Settings only
+ * counts them and asks the shell (over its pipe) to clear them. */
+static int touch_spots(void) {
+	char path[512];
+	const char *home = getenv("HOME");
+	snprintf(path, sizeof(path), "%s/.config/ztmetro/touch-deadspots", home ? home : "");
+	FILE *f = fopen(path, "r");
+	if (!f) return 0;
+	char line[256];
+	int n = 0;
+	double u, v, r;
+	while (fgets(line, sizeof(line), f)) n += sscanf(line, "%lf %lf %lf", &u, &v, &r) == 3;
+	fclose(f);
+	return n;
+}
+
+static const char *touch_summary(char *out, size_t size) {
+	int n = touch_spots();
+	if (n) snprintf(out, size, "%d spot%s switched off%s", n, n == 1 ? "" : "s", app.dev_touches ? ", touches shown" : "");
+	else snprintf(out, size, app.dev_touches ? "touches shown" : "show touches, switch off spots");
+	return out;
+}
+
+static double draw_touch(cairo_t *cr) {
+	double y = zmc_header(cr, "touch");
+	y = zmc_switch(cr, y, "Show touches", app.dev_touches, ACT_DEV_TOUCHES);
+	cairo_set_source_rgb(cr, .6, .6, .6);
+	y += zmc_text(cr, "A dot under every finger, over every app. A touch the screen is ignoring is drawn as a ring.",
+		FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+	int n = touch_spots();
+	char detail[96];
+	if (n) snprintf(detail, sizeof(detail), "%d spot%s switched off", n, n == 1 ? "" : "s");
+	else snprintf(detail, sizeof(detail), "see every touch, switch off a spot");
+	y = zmc_entry(cr, y, "touch map", detail, ACT_TOUCH_MAP, 0);
+	if (n) y = zmc_entry(cr, y, "turn all spots back on", "the whole screen takes touches again", ACT_TOUCH_CLEAR, 0);
+	cairo_set_source_rgb(cr, .6, .6, .6);
+	y += zmc_text(cr, "If the screen touches itself in one place, open the touch map, tap where it happens and "
+		"switch that spot off. A finger that starts there and moves out still counts.",
+		FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+	return y;
+}
+
 static double draw_main(cairo_t *cr) {
 	double y = zmc_pivot_next(cr, "system", "applications", ACT_OPEN_PAGE, PAGE_APPS);
 	char detail[128], wifi[96];
@@ -944,6 +991,7 @@ static double draw_main(cairo_t *cr) {
 	snprintf(detail, sizeof(detail), "%d%% brightness, %s timeout",
 		bright_now > 0 ? bright_now : app.brightness, app.timeout_idx == 4 ? "Never" : "1 min");
 	y = zmc_entry(cr, y, "display", detail, ACT_OPEN_PAGE, PAGE_DISPLAY);
+	y = zmc_entry(cr, y, "touch", touch_summary(detail, sizeof(detail)), ACT_OPEN_PAGE, PAGE_TOUCH);
 	y = zmc_entry(cr, y, "passcode", pc_summary(), ACT_OPEN_PAGE, PAGE_PASSCODE);
 
 	wifi_summary(wifi, sizeof(wifi));
@@ -3213,6 +3261,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_POWER: return draw_power(cr);
 	case PAGE_BOOST: return draw_boost(cr);
 	case PAGE_DEV: return draw_dev(cr);
+	case PAGE_TOUCH: return draw_touch(cr);
 	case PAGE_MAIN: return draw_main(cr);
 	case PAGE_APPS: return draw_apps(cr);
 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
@@ -3727,6 +3776,17 @@ static void activate(int action, int arg) {
 		app.dev_touches = !app.dev_touches;
 		config_save();
 		break;
+	case ACT_TOUCH_MAP: {
+		char ctl[768];
+		pipe_tell(runtime_file(ctl, sizeof(ctl), "ztmetro.ctl"), "touchmap open\n");
+		break;
+	}
+	case ACT_TOUCH_CLEAR: {
+		char ctl[768];
+		pipe_tell(runtime_file(ctl, sizeof(ctl), "ztmetro.ctl"), "deadspots clear\n");
+		usleep(150000);	/* the shell writes the file; the page counts it again */
+		break;
+	}
 	case ACT_DEV_LOCK:
 		app.dev_lock = !app.dev_lock;
 		config_save();
@@ -4192,7 +4252,7 @@ static const struct { const char *name; enum page page; } pages[] = {
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
-	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY },
+	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH },
 };
 
 static int page_named(const char *name) {

@@ -3356,7 +3356,7 @@ static uint32_t shell_fg_color(struct zt_server *server) {
 static GLuint shell_bg_tex(struct zt_server *server) {
 	return shell_light(server) ? server->white_tex : server->black_tex;
 }
-static GLuint shell_fg_tex(struct zt_server *server) {
+static __attribute__((unused)) GLuint shell_fg_tex(struct zt_server *server) {
 	return shell_light(server) ? server->black_tex : server->white_tex;
 }
 
@@ -4633,10 +4633,12 @@ static void backlight_manual(void) {
 	pipe_tell("/run/ztoscsf-sensord.ctl", "auto off\n");
 }
 
+static void ds_load(void);
 static void load_config(struct zt_server *server) {
 	char path[512];
 	const char *home = getenv("HOME");
 	snprintf(path, sizeof(path), "%s/.config/ztmetro/config", home ? home : "");
+	ds_load();	/* the touch dead spots: a file of their own, the touch map writes it */
 	server->accent = 0x0050ef;	/* cobalt */
 	/* the Lumia Cyan photos, until a choice is saved (an empty one is "none") */
 	snprintf(server->start_wall_path, sizeof(server->start_wall_path),
@@ -14348,7 +14350,13 @@ static int press_fired(void *data) {
 }
 
 /* A nav button, or the phone's own key for it, pressed and let go. */
+static bool tm_is_open(void);
+static void tm_close(struct zt_server *server);
 static void nav_activate(struct zt_server *server, int index) {
+	if (tm_is_open()) {
+		if (index == NAV_BACK) tm_close(server);	/* back leaves the touch map */
+		return;
+	}
 	if (server->locked && server->pc_pad) {
 		if (index == NAV_BACK) pc_pad_close(server);	/* the lock drops back */
 		return;
@@ -17630,34 +17638,609 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 	}
 }
 
+/* ---- dead spots and the touch map ----------------------------------------- */
+
+/*
+ * A panel that fires ghost touches at fixed places (the Fujitsu tablet's)
+ * has those places switched off by hand. Each dead spot is kept where it is
+ * on the glass: in the touch device's own 0..1 (as wlroots gives it, before
+ * the portrait shell is laid on the panel or turned with the device), with a
+ * radius in millimetres. ~/.config/ztmetro/touch-deadspots, one per line:
+ *
+ *     U V RADIUS_MM
+ *
+ * A contact that starts inside one is held, not passed on; if it then moves
+ * clearly out of the spot (a real finger dragging across), it is let in from
+ * there. The touch map (ctl `touchmap open`, Settings > touch) shows every
+ * contact, drops none, and is where spots are switched off and on again.
+ */
+#define DS_MAX		64
+#define DS_HELD_MAX	16
+#define DS_RADIUS_MM	5.0
+#define DS_OUT_MM	3.0	/* beyond the radius before a held contact counts as a finger */
+#define TM_TRAIL	64
+#define TM_FADE_MS	1500
+#define TM_TAP_MM	4.0
+#define TM_TAP_MS	700
+
+struct ds_spot { double u, v, r; };
+static struct ds_spot g_ds[DS_MAX];
+static int g_ds_n;
+
+struct ds_hold {
+	bool used;
+	int32_t id;
+	int spot;
+	double px, py;		/* where it is on the glass, output points */
+};
+static struct ds_hold g_ds_hold[DS_HELD_MAX];
+
+struct tm_contact {
+	bool used, up;
+	int32_t id;
+	double u0, v0, u, v;	/* the device's 0..1 */
+	double far_mm;		/* the farthest it went from where it started */
+	uint32_t t0, t_up;
+	bool in_spot;		/* it started in a dead spot */
+	int n;
+	float tx[TM_TRAIL], ty[TM_TRAIL];	/* its trail, output points, oldest first */
+};
+
+static struct {
+	bool open;
+	struct tm_contact c[MAX_TOUCH];
+	int sel;		/* a dead spot tapped once: tapped again it is switched on (-1 none) */
+	bool cand;		/* a place tapped once: tapped again it is switched off */
+	double cu, cv;
+	struct zt_layer page;	/* the map's words and its circles, in the view frame */
+	struct zt_layer disc, ring;	/* a contact, and a held one */
+	bool idle_queued;
+	int drawn_orient;
+	uint32_t drawn_accent;
+	bool drawn_light;
+	double back_x, back_y, back_w, back_h;	/* "back", in view points */
+} g_tm = { .sel = -1, .drawn_orient = -1 };
+
+static void ds_path(char *out, size_t size) {
+	const char *home = getenv("HOME");
+	snprintf(out, size, "%s/.config/ztmetro/touch-deadspots", home ? home : "");
+}
+
+static void ds_load(void) {
+	char path[512], line[256];
+	ds_path(path, sizeof(path));
+	g_ds_n = 0;
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		return;
+	}
+	while (g_ds_n < DS_MAX && fgets(line, sizeof(line), f)) {
+		struct ds_spot s;
+		if (line[0] == '#' || sscanf(line, "%lf %lf %lf", &s.u, &s.v, &s.r) != 3) {
+			continue;
+		}
+		if (s.u < 0 || s.u > 1 || s.v < 0 || s.v > 1 || s.r <= 0 || s.r > 50) {
+			continue;
+		}
+		g_ds[g_ds_n++] = s;
+	}
+	fclose(f);
+	wlr_log(WLR_INFO, "touch: %d dead spot%s", g_ds_n, g_ds_n == 1 ? "" : "s");
+}
+
+static void ds_save(void) {
+	char path[512], tmp[520];
+	ds_path(path, sizeof(path));
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	FILE *f = fopen(tmp, "w");
+	if (!f) {
+		wlr_log(WLR_ERROR, "touch: cannot write %s: %s", tmp, strerror(errno));
+		return;
+	}
+	fprintf(f, "# ztMETRO touch dead spots: U V RADIUS_MM, U and V the touch panel's own 0..1\n");
+	for (int i = 0; i < g_ds_n; i++) {
+		fprintf(f, "%.5f %.5f %.2f\n", g_ds[i].u, g_ds[i].v, g_ds[i].r);
+	}
+	fclose(f);
+	if (rename(tmp, path) < 0) {
+		wlr_log(WLR_ERROR, "touch: cannot replace %s: %s", path, strerror(errno));
+	}
+}
+
+/* The panel's size in millimetres, along the device's own axes. */
+static void ds_panel_mm(struct zt_server *server, double *mw, double *mh) {
+	struct wlr_output *o = server->output ? server->output->wlr_output : NULL;
+	if (o && o->phys_width > 0 && o->phys_height > 0) {
+		*mw = o->phys_width;
+		*mh = o->phys_height;
+		return;
+	}
+	*mw = (o ? o->width : 1080) / 6.3;	/* (no size given: 160 dpi) */
+	*mh = (o ? o->height : 1920) / 6.3;
+}
+
+static double ds_mm(struct zt_server *server, double u1, double v1, double u2, double v2) {
+	double mw, mh;
+	ds_panel_mm(server, &mw, &mh);
+	return hypot((u1 - u2) * mw, (v1 - v2) * mh);
+}
+
+/* output points per millimetre */
+static double ds_ppm(struct zt_server *server) {
+	double mw, mh;
+	ds_panel_mm(server, &mw, &mh);
+	return server->width / (g_panel_turn ? mh : mw);
+}
+
+/* the dead spot nearest (u, v) that holds it, -1 none; `slack` mm more */
+static int ds_find(struct zt_server *server, double u, double v, double slack) {
+	int best = -1;
+	double best_d = 1e9;
+	for (int i = 0; i < g_ds_n; i++) {
+		double d = ds_mm(server, u, v, g_ds[i].u, g_ds[i].v);
+		if (d <= g_ds[i].r + slack && d < best_d) {
+			best = i;
+			best_d = d;
+		}
+	}
+	return best;
+}
+
+static void ds_glass(struct zt_server *server, double u, double v, double *px, double *py) {
+	double a, b;
+	panel_point(u, v, &a, &b);
+	*px = a * server->width;
+	*py = b * server->height;
+}
+
+static struct ds_hold *ds_held(int32_t id) {
+	for (int i = 0; i < DS_HELD_MAX; i++) {
+		if (g_ds_hold[i].used && g_ds_hold[i].id == id) {
+			return &g_ds_hold[i];
+		}
+	}
+	return NULL;
+}
+
+/* a disc and a ring, white on clear, for the dots (drawn at any size) */
+static void tm_make_marks(struct zt_server *server) {
+	if (g_tm.disc.tex && g_tm.ring.tex) {
+		return;
+	}
+	for (int k = 0; k < 2; k++) {
+		cairo_t *cr;
+		double s = 48;
+		struct zt_buffer *buffer = zt_buffer_create(server, s, s, &cr);
+		/* white on a dark rim: seen on a white app and on a black one */
+		if (k == 0) {
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 1, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+			cairo_fill(cr);
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 5, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 1, 1, 1, 1);
+			cairo_fill(cr);
+		} else {
+			cairo_set_line_width(cr, 10);
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 6, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+			cairo_stroke(cr);
+			cairo_set_line_width(cr, 4);
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 6, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 1, 1, 1, 1);
+			cairo_stroke(cr);
+		}
+		zt_buffer_show(server, k ? &g_tm.ring : &g_tm.disc, buffer, cr, s, s);
+	}
+}
+
+static void mark_draw(struct zt_server *server, struct zt_layer *mark, double cx, double cy,
+		double size, float alpha) {
+	if (!mark->tex) {
+		return;
+	}
+	float m[16];
+	mat_identity(m);
+	mat_translate(m, (float)(cx - size / 2), (float)(cy - size / 2));
+	mat_scale(m, (float)size, (float)size);
+	quad(server, GL_TEXTURE_2D, mark->tex, m, alpha, true, false,
+		(float)mark->pw / mark->tw, (float)mark->ph / mark->th);
+}
+
+/* The map's page: the title, what to do, and every dead spot as a circle.
+ * Drawn again only when one of those changes (or the view turns). */
+static void tm_draw_page(struct zt_server *server) {
+	double vw = view_w(server), vh = view_h(server);
+	bool light = shell_light(server);
+	double ink = light ? 0 : 1;
+	double ppm = ds_ppm(server);
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, vw, vh, &cr);
+	double top = inset_top(server) + 8, left = 20 + inset_left(server);
+	double width = vw - left - 20 - inset_right(server);
+
+	/* the circles first: the words stay readable over them */
+	for (int i = 0; i < g_ds_n; i++) {
+		double px, py, x, y;
+		ds_glass(server, g_ds[i].u, g_ds[i].v, &px, &py);
+		phys_to_view(server, px, py, &x, &y);
+		double r = g_ds[i].r * ppm;
+		if (i == g_tm.sel) {
+			set_rgb(cr, server->accent);
+			cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+			cairo_fill(cr);
+		}
+		cairo_set_source_rgba(cr, ink, ink, ink, i == g_tm.sel ? 1 : 0.7);
+		cairo_set_line_width(cr, 2);
+		cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, x - r * 0.5, y - r * 0.5);	/* switched off: struck through */
+		cairo_line_to(cr, x + r * 0.5, y + r * 0.5);
+		cairo_stroke(cr);
+	}
+	if (g_tm.cand) {
+		double px, py, x, y;
+		ds_glass(server, g_tm.cu, g_tm.cv, &px, &py);
+		phys_to_view(server, px, py, &x, &y);
+		set_rgb(cr, server->accent);
+		cairo_set_line_width(cr, 3);
+		cairo_arc(cr, x, y, DS_RADIUS_MM * ppm, 0, 2 * M_PI);
+		cairo_stroke(cr);
+	}
+
+	cairo_set_source_rgb(cr, ink, ink, ink);
+	draw_text(cr, "TOUCH", FONT_SEMIBOLD, 14, left, top, width, 0, false);
+	draw_text(cr, "touch map", FONT_LIGHT, 44, left - 2, top + 20, width, 0, false);
+	char line[160];
+	if (g_tm.sel >= 0) {
+		snprintf(line, sizeof(line), "Tap the filled spot again to switch it back on.");
+	} else if (g_tm.cand) {
+		snprintf(line, sizeof(line), "Tap inside the circle again to switch this spot off.");
+	} else {
+		snprintf(line, sizeof(line), "Every touch is shown here, none ignored. Tap where the screen "
+			"touches itself to switch that spot off; tap a struck spot to turn it back on.");
+	}
+	if (g_tm.sel >= 0 || g_tm.cand) {
+		set_rgb(cr, server->accent);
+	} else {
+		cairo_set_source_rgba(cr, ink, ink, ink, 0.6);
+	}
+	wrap_text(cr, line, FONT_REGULAR, 15, left, top + 84, width, false);
+	cairo_set_source_rgba(cr, ink, ink, ink, 0.6);
+	snprintf(line, sizeof(line), g_ds_n == 1 ? "1 spot switched off" : "%d spots switched off", g_ds_n);
+	draw_text(cr, line, FONT_REGULAR, 15, left, vh - 46 - inset_bottom(server), width - 90, 0, false);
+	cairo_set_source_rgb(cr, ink, ink, ink);
+	g_tm.back_w = 96;
+	g_tm.back_h = 64;
+	g_tm.back_x = vw - inset_right(server) - g_tm.back_w;
+	g_tm.back_y = vh - inset_bottom(server) - g_tm.back_h;
+	draw_text(cr, "back", FONT_SEMILIGHT, 20, g_tm.back_x + 20, g_tm.back_y + 18, 70, 0, false);
+	zt_buffer_show(server, &g_tm.page, buffer, cr, vw, vh);
+	g_tm.drawn_orient = server->orient;
+	g_tm.drawn_accent = server->accent;
+	g_tm.drawn_light = light;
+}
+
+static void tm_idle(void *data) {
+	struct zt_server *server = data;
+	g_tm.idle_queued = false;
+	if (!server->output || server->width <= 0) {
+		return;
+	}
+	tm_make_marks(server);
+	if (g_tm.open) {
+		tm_draw_page(server);
+	}
+	damage(server);
+}
+
+/* (the drawing is made off the frame, from the event loop) */
+static void tm_dirty(struct zt_server *server) {
+	if (!g_tm.idle_queued) {
+		g_tm.idle_queued = true;
+		wl_event_loop_add_idle(server->loop, tm_idle, server);
+	}
+	damage(server);
+}
+
+static void tm_open(struct zt_server *server) {
+	if (g_tm.open) {
+		return;
+	}
+	/* what the shell had in hand is cancelled: the map has the glass now */
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		if (server->touches[i].used) {
+			touch_end(server, server->touches[i].id, now_ms(), true);
+		}
+	}
+	memset(g_ds_hold, 0, sizeof(g_ds_hold));
+	memset(g_tm.c, 0, sizeof(g_tm.c));
+	g_tm.open = true;
+	g_tm.sel = -1;
+	g_tm.cand = false;
+	g_tm.back_x = g_tm.back_y = 1e9;	/* (until the page is drawn) */
+	wlr_log(WLR_INFO, "touch map: open, %d dead spots", g_ds_n);
+	tm_dirty(server);
+}
+
+static void tm_close(struct zt_server *server) {
+	if (!g_tm.open) {
+		return;
+	}
+	g_tm.open = false;
+	memset(g_tm.c, 0, sizeof(g_tm.c));
+	wlr_log(WLR_INFO, "touch map: closed, %d dead spots", g_ds_n);
+	damage(server);
+}
+
+static bool tm_is_open(void) {
+	return g_tm.open;
+}
+
+static struct tm_contact *tm_find(int32_t id, bool create) {
+	struct tm_contact *spare = NULL, *oldest = NULL;
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		struct tm_contact *c = &g_tm.c[i];
+		if (c->used && !c->up && c->id == id) {
+			return c;
+		}
+		if (!c->used && !spare) {
+			spare = c;
+		}
+		if (c->used && c->up && (!oldest || c->t_up < oldest->t_up)) {
+			oldest = c;
+		}
+	}
+	if (!create) {
+		return NULL;
+	}
+	if (!spare) {
+		spare = oldest;	/* a faded trail makes room */
+	}
+	if (spare) {
+		memset(spare, 0, sizeof(*spare));
+		spare->used = true;
+		spare->id = id;
+	}
+	return spare;
+}
+
+static void tm_point(struct zt_server *server, struct tm_contact *c, double u, double v) {
+	double px, py;
+	c->u = u;
+	c->v = v;
+	ds_glass(server, u, v, &px, &py);
+	if (c->n == TM_TRAIL) {
+		memmove(c->tx, c->tx + 1, (TM_TRAIL - 1) * sizeof(float));
+		memmove(c->ty, c->ty + 1, (TM_TRAIL - 1) * sizeof(float));
+		c->n--;
+	}
+	c->tx[c->n] = (float)px;
+	c->ty[c->n] = (float)py;
+	c->n++;
+	double d = ds_mm(server, c->u0, c->v0, u, v);
+	if (d > c->far_mm) {
+		c->far_mm = d;
+	}
+	damage(server);
+}
+
+/* A tap on the map: on "back", out; on a dead spot, chosen, and tapped again
+ * switched back on; elsewhere, a place chosen, and tapped again switched off. */
+static void tm_tap(struct zt_server *server, double u, double v) {
+	double px, py, x, y;
+	ds_glass(server, u, v, &px, &py);
+	phys_to_view(server, px, py, &x, &y);
+	if (x >= g_tm.back_x && y >= g_tm.back_y) {
+		tm_close(server);
+		return;
+	}
+	int s = ds_find(server, u, v, 1.0);
+	if (s >= 0) {
+		if (g_tm.sel == s) {
+			wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f switched back on", g_ds[s].u, g_ds[s].v);
+			g_ds[s] = g_ds[--g_ds_n];
+			g_tm.sel = -1;
+			ds_save();
+		} else {
+			g_tm.sel = s;
+		}
+		g_tm.cand = false;
+	} else if (g_tm.cand && ds_mm(server, u, v, g_tm.cu, g_tm.cv) <= DS_RADIUS_MM + 1.0) {
+		if (g_ds_n < DS_MAX) {
+			/* where the two taps met, so a ghost's spread is centred */
+			g_ds[g_ds_n++] = (struct ds_spot){ (u + g_tm.cu) / 2, (v + g_tm.cv) / 2, DS_RADIUS_MM };
+			wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f r %.1f mm switched off",
+				g_ds[g_ds_n - 1].u, g_ds[g_ds_n - 1].v, DS_RADIUS_MM);
+			ds_save();
+		}
+		g_tm.cand = false;
+		g_tm.sel = -1;
+	} else {
+		g_tm.cand = true;
+		g_tm.cu = u;
+		g_tm.cv = v;
+		g_tm.sel = -1;
+	}
+	tm_dirty(server);
+}
+
+/* Every contact of a touchscreen comes through here, in the device's own
+ * 0..1: the map takes it, a dead spot holds it, or the shell has it. */
+static void ti_down(struct zt_server *server, int32_t id, double u, double v, uint32_t time) {
+	double px, py;
+	ds_glass(server, u, v, &px, &py);
+	if (g_tm.open && (!server->screen_on || server->locked)) {
+		tm_close(server);	/* the screen went off under it: the lock, not the map */
+	}
+	if (g_tm.open && py < server->height - NAV_H) {
+		/* (the nav bar stays the shell's: its back leaves the map) */
+		struct tm_contact *c = tm_find(id, true);
+		if (c) {
+			c->u0 = u;
+			c->v0 = v;
+			c->t0 = time;
+			c->in_spot = ds_find(server, u, v, 0) >= 0;
+			tm_point(server, c, u, v);
+		}
+		return;
+	}
+	int s = ds_find(server, u, v, 0);
+	if (s >= 0) {
+		for (int i = 0; i < DS_HELD_MAX; i++) {
+			if (!g_ds_hold[i].used) {
+				g_ds_hold[i] = (struct ds_hold){ true, id, s, px, py };
+				break;
+			}
+		}
+		wlr_log(WLR_DEBUG, "touch: contact in dead spot %d held", s);
+		if (server->show_touches) {
+			tm_dirty(server);
+		}
+		return;
+	}
+	touch_begin(server, id, px, py, time);
+}
+
+static void ti_motion(struct zt_server *server, int32_t id, double u, double v, uint32_t time) {
+	double px, py;
+	ds_glass(server, u, v, &px, &py);
+	struct tm_contact *c = g_tm.open ? tm_find(id, false) : NULL;
+	if (c) {
+		tm_point(server, c, u, v);
+		return;
+	}
+	struct ds_hold *h = ds_held(id);
+	if (h) {
+		h->px = px;
+		h->py = py;
+		struct ds_spot *s = &g_ds[h->spot < g_ds_n ? h->spot : 0];
+		if (h->spot >= g_ds_n || ds_mm(server, u, v, s->u, s->v) > s->r + DS_OUT_MM) {
+			/* a finger dragging out of the spot: the shell has it from here */
+			h->used = false;
+			wlr_log(WLR_INFO, "touch: contact from a dead spot dragged out, let in");
+			touch_begin(server, id, px, py, time);
+		}
+		if (server->show_touches) {
+			damage(server);
+		}
+		return;
+	}
+	touch_update(server, id, px, py, time);
+}
+
+static void ti_up(struct zt_server *server, int32_t id, uint32_t time, bool cancelled) {
+	struct tm_contact *c = g_tm.open ? tm_find(id, false) : NULL;
+	if (c) {
+		c->up = true;
+		c->t_up = now_ms();
+		if (!cancelled && c->far_mm < TM_TAP_MM && (uint32_t)(time - c->t0) < TM_TAP_MS) {
+			tm_tap(server, c->u, c->v);
+		}
+		damage(server);
+	}
+	struct ds_hold *h = ds_held(id);
+	if (h) {
+		h->used = false;	/* a ghost: it never was */
+		if (server->show_touches) {
+			damage(server);
+		}
+		return;
+	}
+	touch_end(server, id, time, cancelled);	/* (nothing, for one the map had) */
+}
+
+/* Drawn last, over everything: the map, and the dots of show_touches. */
+static void touches_draw(struct zt_server *server) {
+	if (g_tm.open && (!server->screen_on || server->locked)) {
+		tm_close(server);
+	}
+	if (g_tm.open) {
+		if (g_tm.drawn_orient != server->orient || g_tm.drawn_accent != server->accent ||
+		    g_tm.drawn_light != shell_light(server) || !g_tm.page.tex) {
+			tm_dirty(server);
+		}
+		float m[16];
+		mat_identity(m);
+		/* all but the nav bar: its back is how the map is left */
+		mat_scale(m, (float)server->width, (float)(server->height - NAV_H));
+		quad(server, GL_TEXTURE_2D, shell_bg_tex(server), m, 1.0f, false, true, 1.0f, 1.0f);
+		if (g_tm.page.tex) {
+			view_begin(server);
+			layer_draw(server, &g_tm.page, 0, 0, 1.0f);
+			view_end(server);
+		}
+		uint32_t now = now_ms();
+		bool fading = false;
+		for (int i = 0; i < MAX_TOUCH; i++) {
+			struct tm_contact *c = &g_tm.c[i];
+			if (!c->used || c->n == 0) {
+				continue;
+			}
+			float a = 1.0f;
+			if (c->up) {
+				uint32_t age = now - c->t_up;
+				if (age >= TM_FADE_MS) {
+					c->used = false;
+					continue;
+				}
+				a = 1.0f - (float)age / TM_FADE_MS;
+				fading = true;
+			}
+			for (int k = 0; k < c->n; k++) {
+				mark_draw(server, &g_tm.disc, c->tx[k], c->ty[k], 6, a * (0.15f + 0.6f * k / c->n));
+			}
+			struct zt_layer *head = c->in_spot ? &g_tm.ring : &g_tm.disc;
+			mark_draw(server, head, c->tx[c->n - 1], c->ty[c->n - 1], 28, a * 0.9f);
+		}
+		if (fading) {
+			damage(server);
+		}
+		return;
+	}
+	if (!server->show_touches) {
+		return;
+	}
+	if (!g_tm.disc.tex) {
+		tm_dirty(server);
+	}
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		struct touch_point *p = &server->touches[i];
+		if (p->used) {
+			mark_draw(server, &g_tm.disc, p->px, p->py, 22, 0.75f);
+		}
+	}
+	for (int i = 0; i < DS_HELD_MAX; i++) {
+		if (g_ds_hold[i].used) {
+			/* one a dead spot is holding: a ring, not a dot */
+			mark_draw(server, &g_tm.ring, g_ds_hold[i].px, g_ds_hold[i].py, 30, 0.9f);
+		}
+	}
+}
+
 static void touch_down(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, down);
 	struct zt_server *server = device->server;
 	struct wlr_touch_down_event *event = data;
-	double u, v;
-	panel_point(event->x, event->y, &u, &v);
-	touch_begin(server, device->id_base + event->touch_id, u * server->width, v * server->height, event->time_msec);
+	ti_down(server, device->id_base + event->touch_id, event->x, event->y, event->time_msec);
 }
 
 static void touch_motion(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, motion);
 	struct zt_server *server = device->server;
 	struct wlr_touch_motion_event *event = data;
-	double u, v;
-	panel_point(event->x, event->y, &u, &v);
-	touch_update(server, device->id_base + event->touch_id, u * server->width, v * server->height, event->time_msec);
+	ti_motion(server, device->id_base + event->touch_id, event->x, event->y, event->time_msec);
 }
 
 static void touch_up(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, up);
 	struct wlr_touch_up_event *event = data;
-	touch_end(device->server, device->id_base + event->touch_id, event->time_msec, false);
+	ti_up(device->server, device->id_base + event->touch_id, event->time_msec, false);
 }
 
 static void touch_cancel(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, cancel);
 	struct wlr_touch_cancel_event *event = data;
-	touch_end(device->server, device->id_base + event->touch_id, event->time_msec, true);
+	ti_up(device->server, device->id_base + event->touch_id, event->time_msec, true);
 }
 
 static void touch_destroy(struct wl_listener *listener, void *data) {
@@ -17795,6 +18378,31 @@ static void ctl_command(struct zt_server *server, char *line) {
 		touch_update(server, 1000 + id, x, y, t);
 	} else if (sscanf(line, "up %d", &id) == 1) {
 		touch_end(server, 1000 + id, t, false);
+	} else if (sscanf(line, "raw down %d %lf %lf", &id, &x, &y) == 3) {
+		/* raw down|move|up ID U V: a touchscreen's contact, in the panel's own
+		 * 0..1 (through the dead spots and the touch map, as a finger is) */
+		ti_down(server, 9000 + id, x, y, t);
+	} else if (sscanf(line, "raw move %d %lf %lf", &id, &x, &y) == 3) {
+		ti_motion(server, 9000 + id, x, y, t);
+	} else if (sscanf(line, "raw up %d", &id) == 1) {
+		ti_up(server, 9000 + id, t, false);
+	} else if (!strcmp(line, "nav back")) {
+		nav_activate(server, NAV_BACK);	/* as the nav bar's back pressed */
+	} else if (!strcmp(line, "touchmap open")) {
+		tm_open(server);
+	} else if (!strcmp(line, "touchmap close")) {
+		tm_close(server);
+	} else if (!strcmp(line, "deadspots clear")) {
+		/* Settings' "turn all spots back on" */
+		g_ds_n = 0;
+		memset(g_ds_hold, 0, sizeof(g_ds_hold));
+		ds_save();
+		wlr_log(WLR_INFO, "touch: every dead spot switched back on");
+		if (g_tm.open) tm_dirty(server);
+	} else if (!strcmp(line, "deadspots reload")) {
+		ds_load();
+		memset(g_ds_hold, 0, sizeof(g_ds_hold));
+		if (g_tm.open) tm_dirty(server);
 	} else if (sscanf(line, "tap %lf %lf", &x, &y) == 2) {
 		touch_begin(server, 1999, x, y, t);
 		touch_end(server, 1999, t + 30, false);
@@ -18584,6 +19192,12 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		return;
 	}
 	activity(server);
+	if (g_tm.open && (nav == NAV_BACK || event->keycode == KEY_ESC)) {
+		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+			tm_close(server);	/* back leaves the touch map */
+		}
+		return;
+	}
 	if (nav >= 0) {
 		wlr_log(WLR_INFO, "nav: key %u %s", event->keycode,
 			event->state == WL_KEYBOARD_KEY_STATE_PRESSED ? "down" : "up");
@@ -22921,20 +23535,7 @@ static void render_frame(struct zt_server *server) {
 		layer_draw(server, &server->dialog_layer, area_x(server), server->dialog_y, 1.0f);
 	}
 	view_end(server);
-	if (server->show_touches) {
-		for (int i = 0; i < MAX_TOUCH; i++) {
-			struct touch_point *p = &server->touches[i];
-			if (!p->used) {
-				continue;
-			}
-			float m[16];
-			mat_identity(m);
-			mat_translate(m, (float)p->px - 9, (float)p->py - 9);	/* (where it is on the glass) */
-			mat_scale(m, 18, 18);
-			/* in the theme's ink: white in dark, black on the light theme */
-			quad(server, GL_TEXTURE_2D, shell_fg_tex(server), m, 0.55f, false, false, 1.0f, 1.0f);
-		}
-	}
+	touches_draw(server);	/* the touch map, or show_touches' dots: over everything */
 	/* the colour temperature and the software brightness are not drawn here:
 	 * every quad is multiplied by them as it is drawn (frame_tint) */
 
