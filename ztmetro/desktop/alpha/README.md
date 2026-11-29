@@ -8,6 +8,8 @@ curl -fsSL https://ztos.online/desktop/install.sh | sh
 curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --uninstall
 ```
 
+It installs only the missing packages, from the package lists the system already has. It does not upgrade the system. `--upgrade` (or `ZTMETRO_UPGRADE=1`) runs `pacman -Syu` first. Arch does not support refreshing the lists without upgrading. When the lists or the libraries are too old for the release, the installer says so and stops.
+
 | File | What |
 |---|---|
 | `install.sh` | The installer, with `@TAG@`, `@COMMIT@` and `@SHA256@` left open. `docs/desktop/install.sh` is the filled copy that ztos.online serves. |

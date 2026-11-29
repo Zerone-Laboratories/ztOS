@@ -487,7 +487,7 @@
         <p>One line installs it. Open a terminal on an x86-64 Arch Linux computer and paste:</p>
         <pre>curl -fsSL https://ztos.online/desktop/install.sh | sh</pre>
         <ol class="steps">
-          <li><div><b>What it asks</b><span>Your password for <code>sudo</code>, and pacman's usual question before it updates the system and installs the shell's packages (<code>pacman -Syu</code>; wlroots 0.20, Mesa, Pango, NetworkManager and the rest).</span></div></li>
+          <li><div><b>What it asks</b><span>Your password for <code>sudo</code>, and pacman's usual question before it installs the shell's packages (wlroots 0.20, Mesa, Pango, NetworkManager and the rest). It does not upgrade the system. If your package lists are too old for the release, it says so; then add <code>--upgrade</code> to run <code>pacman -Syu</code> first: <code>curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --upgrade</code></span></div></li>
           <li><div><b>What it installs</b><span>The shell, Settings, Files and Sound in <code>/usr/local</code>, a <i>ztMETRO</i> entry in your login screen's session menu, the Segoe UI fonts from this repository, and <code>~/.config/ztmetro/config</code> with Desktop Mode on (kept if you already have one).</span></div></li>
           <li><div><b>Start it</b><span>Log out, choose <i>ztMETRO</i> on the login screen and log in. Without a login manager, log in on a text console and run <code>ztmetro-session</code>. Drag the lock screen up, then press Meta.</span></div></li>
           <li><div><b>Remove it</b><span><code>curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --uninstall</code> removes every file it put in. Your settings and the pacman packages stay.</span></div></li>

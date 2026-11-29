@@ -3,9 +3,15 @@
 # Arch Linux machine as a session beside the ones it has.
 #
 #   curl -fsSL https://ztos.online/desktop/install.sh | sh
+#   curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --upgrade
 #   curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --uninstall
 #
-# What it does: installs the packages the shell needs with pacman, unpacks the
+# --upgrade also brings the whole system up to date (pacman -Syu). Without it
+# only the missing packages are installed, from the package lists the system
+# already has; if those are too old for the release, it says so and stops.
+#
+# What it does: installs the packages the shell needs with pacman (no system
+# upgrade unless --upgrade), unpacks the
 # release (programs in /usr/local/bin, a "ztMETRO" entry in
 # /usr/share/wayland-sessions), fetches the Segoe UI fonts from the ztOS
 # repository, and writes ~/.config/ztmetro/config (Desktop Mode on) unless one
@@ -50,7 +56,14 @@ uninstall() {
 	say "Done. Your ~/.config/ztmetro is kept; the pacman packages stay installed."
 	exit 0
 }
-[ "${1:-}" = --uninstall ] && uninstall
+UPGRADE=${ZTMETRO_UPGRADE:-}
+for a in "$@"; do
+	case $a in
+	--uninstall) uninstall ;;
+	--upgrade) UPGRADE=1 ;;
+	*) die "unknown option $a (use --upgrade or --uninstall)" ;;
+	esac
+done
 
 [ "$(uname -m)" = x86_64 ] || die "this release is for x86-64 machines (this one is $(uname -m))"
 [ -f /etc/arch-release ] && command -v pacman >/dev/null ||
@@ -62,7 +75,7 @@ cat <<MSG
   ztOS's Metro shell for x86-64 Arch Linux. An alpha: expect rough edges.
 
   This will:
-    - bring the system up to date and install the shell's packages (pacman -Syu)
+    - $( [ -n "$UPGRADE" ] && echo "upgrade the whole system (--upgrade: pacman -Syu) and install the shell's packages" || echo "install the shell's missing packages (pacman -S --needed); the system is not upgraded")
     - put the shell in /usr/local and a "ztMETRO" session in your login menu
     - fetch the Segoe UI fonts (Microsoft's; their licence comes with them)
   Your login manager and other desktops are not changed.
@@ -71,10 +84,16 @@ MSG
 
 say "Installing packages"
 # shellcheck disable=SC2086
-if [ "$TTY" = /dev/tty ]; then
-	$SUDO pacman -Syu --needed $PKGS </dev/tty
-else
-	$SUDO pacman -Syu --needed --noconfirm $PKGS
+# Arch does not support refreshing the package lists without upgrading (a
+# partial upgrade), so the choice is: the lists the system has, or -Syu.
+PACMAN_OP=-S; [ -n "$UPGRADE" ] && PACMAN_OP=-Syu
+CONFIRM=""; [ "$TTY" = /dev/tty ] || CONFIRM=--noconfirm
+if ! $SUDO pacman $PACMAN_OP --needed $CONFIRM $PKGS <"$TTY"; then
+	[ -n "$UPGRADE" ] && die "pacman could not install the packages"
+	die "pacman could not install the packages from this system's package lists.
+  If it could not find or download one, the lists are older than this release: run it with
+  --upgrade (curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --upgrade), or
+  update the system yourself (sudo pacman -Syu) and run it again."
 fi
 # PulseAudio's API for the shell's sounds: PipeWire's, unless PulseAudio is there
 if ! pacman -Qq pulseaudio >/dev/null 2>&1 && ! pacman -Qq pipewire-pulse >/dev/null 2>&1; then
@@ -93,7 +112,7 @@ $SUDO tar -xzf "$tmp/$NAME.tar.gz" -C / --strip-components=1 --no-same-owner --n
 for p in ztmetro ztsettings ztapps; do
 	if ldd "/usr/local/bin/$p" | grep -q "not found"; then
 		ldd "/usr/local/bin/$p" | grep "not found" >&2
-		die "$p is missing libraries above; update the system (sudo pacman -Syu) and run this again"
+		die "$p needs newer libraries than this system has (above); run this again with --upgrade, or update the system (sudo pacman -Syu) first"
 	fi
 done
 
