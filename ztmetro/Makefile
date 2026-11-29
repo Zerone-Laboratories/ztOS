@@ -87,7 +87,7 @@ keyring/zrn-keyring: keyring/zrn-keyring.c
 passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
 
-settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
+settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h settings/waydroidpage.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
 	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) -lz
 
 devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)

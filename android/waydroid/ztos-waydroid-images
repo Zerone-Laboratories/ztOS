@@ -12,6 +12,13 @@ is skipped when done, and a setup stopped half way is finished by the next run
 (the images being there is not enough: install.sh marks the end of its work).
 Exit 0 also when Waydroid cannot run here (no binder): Android apps then stay
 with ATL.
+
+--reset vanilla|gapps (Settings > waydroid, through ztos-waydroid-recover
+image): Android stopped and erased (its images, its config and the owner's
+Android data), then set up again as above from the pinned image of that kind.
+Each step is written to /run/ztos-waydroid-images.progress as one line,
+STATE TAB PERCENT TAB TEXT (STATE running, done or failed; PERCENT -1 when
+unknown), which the Settings page reads.
 """
 import hashlib
 import json
@@ -39,6 +46,17 @@ PINS = {
             'channel': 'https://ota.waydro.id/vendor/waydroid_arm64/MAINLINE.json',
         },
     },
+    # the same build with Google's apps, for an owner who asks for it
+    'aarch64-gapps': {
+        'file': 'lineage-20.0-20260927-GAPPS-waydroid_arm64-system.zip',
+        'sha256': 'a892171f65209078d44f4b85151143665d89ffecf0e6e1c189908937fca155e8',
+        'channel': 'https://ota.waydro.id/system/lineage/waydroid_arm64/GAPPS.json',
+    },
+    'x86_64-gapps': {
+        'file': 'lineage-20.0-20260927-GAPPS-waydroid_x86_64-system.zip',
+        'sha256': '1d79df0b17ab8f79d66fd3b5f94500cc02f1abe149cf8caa391380092ede6e2a',
+        'channel': 'https://ota.waydro.id/system/lineage/waydroid_x86_64/GAPPS.json',
+    },
     'x86_64': {
         'system': {
             'file': 'lineage-20.0-20260927-VANILLA-waydroid_x86_64-system.zip',
@@ -52,7 +70,28 @@ PINS = {
         },
     },
 }
-PINNED = PINS[os.uname().machine]
+# vanilla unless the owner chose GApps in Settings (--reset gapps)
+VARIANT_FILE = pathlib.Path('/var/lib/ztos/waydroid-variant')
+# what was set up, for the Settings page: variant=..., system=FILE
+IMAGE_INFO = pathlib.Path('/var/lib/ztos/waydroid-image')
+PROGRESS = pathlib.Path('/run/ztos-waydroid-images.progress')
+
+
+def variant():
+    try:
+        return 'gapps' if VARIANT_FILE.read_text().strip() == 'gapps' else 'vanilla'
+    except OSError:
+        return 'vanilla'
+
+
+def pinned():
+    pins = dict(PINS[os.uname().machine])
+    if variant() == 'gapps':
+        pins['system'] = PINS[os.uname().machine + '-gapps']
+    return pins
+
+
+PINNED = pinned()
 IMAGES = pathlib.Path('/usr/share/waydroid-extra/images')
 CACHE = pathlib.Path('/var/cache/ztos-waydroid')
 READY = pathlib.Path('/var/lib/ztos/waydroid-ready')
@@ -67,8 +106,17 @@ STARTED = pathlib.Path('/var/lib/ztos/waydroid-setup-started')
 SUDOERS = pathlib.Path('/etc/sudoers.d/ztos-waydroid')
 
 
-def say(text):
+def progress(state, percent, text):
+    try:
+        PROGRESS.write_text(f'{state}\t{percent}\t{text}\n')
+        PROGRESS.chmod(0o644)
+    except OSError:
+        pass
+
+
+def say(text, percent=-1):
     print('ztos-waydroid-images: ' + text, flush=True)
+    progress('running', percent, text)
 
 
 def binder_allowed():
@@ -107,9 +155,21 @@ def fetch(kind):
     if entry['id'] != pin['sha256']:
         raise SystemExit(f'{pin["file"]}: the channel now gives another hash ({entry["id"]})')
     partial = target.with_suffix('.part')
-    say(f'downloading {pin["file"]} ({entry["size"] // (1 << 20)} MB)')
-    # curl resumes an interrupted download; urllib does not
-    subprocess.run(['curl', '-L', '--fail', '--retry', '5', '-C', '-', '-o', str(partial), entry['url']], check=True)
+    total = max(int(entry['size']), 1)
+    say(f'downloading {pin["file"]} ({total // (1 << 20)} MB)', 0)
+    # curl resumes an interrupted download; urllib does not. Its size on
+    # disk, once a second, is how far it is.
+    curl = subprocess.Popen(['curl', '-sS', '-L', '--fail', '--retry', '5', '-C', '-', '-o', str(partial), entry['url']])
+    while True:
+        try:
+            curl.wait(timeout=1)
+            break
+        except subprocess.TimeoutExpired:
+            done = partial.stat().st_size if partial.exists() else 0
+            progress('running', min(99, done * 100 // total),
+                     f'downloading the {kind} image: {done >> 20} of {total >> 20} MB')
+    if curl.returncode != 0:
+        raise SystemExit(f'downloading {pin["file"]} failed (curl {curl.returncode})')
     if sha256(partial) != pin['sha256']:
         partial.unlink()
         raise SystemExit(f'{pin["file"]}: hash mismatch, deleted')
@@ -119,6 +179,7 @@ def fetch(kind):
 
 def unpack(kind, archive):
     name = f'{kind}.img'
+    say(f'unpacking the {kind} image')
     with zipfile.ZipFile(archive) as z:
         member = next(m for m in z.namelist() if m.endswith(name))
         IMAGES.mkdir(parents=True, exist_ok=True)
@@ -143,6 +204,7 @@ def main():
         return 0
     if not binder_allowed():
         say('no binder in this kernel: Waydroid stays off, ATL runs Android apps')
+        progress('failed', -1, 'This kernel has no binder: Waydroid cannot run here.')
         return 0
     if installed():
         say('Android is already set up: kept as it is')
@@ -172,9 +234,56 @@ def main():
     STARTED.unlink(missing_ok=True)
     READY.parent.mkdir(parents=True, exist_ok=True)
     READY.write_text('ready\n')
+    if not IMAGE_INFO.exists() or STARTED_HERE:
+        IMAGE_INFO.write_text(f'variant={variant()}\nsystem={PINNED["system"]["file"]}\n')
     say('Android is ready')
+    progress('done', 100, 'Android is ready')
     return 0
 
 
+STARTED_HERE = False
+
+
+def owner_home():
+    out = subprocess.run(['bash', '-c', '. /usr/lib/ztos/user.sh && printf %s "$ZTOS_HOME"'],
+                         capture_output=True, text=True, check=True).stdout
+    if not out.startswith('/'):
+        raise SystemExit('no owner home from /usr/lib/ztos/user.sh')
+    return pathlib.Path(out)
+
+
+def reset(kind):
+    """Android erased, to be set up again by main() from the pinned image."""
+    global PINNED, STARTED_HERE
+    say('stopping Android')
+    subprocess.run(['/usr/local/libexec/ztos-waydroid-recover', 'stop'], check=False)
+    say('erasing the old image and Android data')
+    data = owner_home() / '.local/share/waydroid'
+    shutil.rmtree(data, ignore_errors=True)
+    for path in (READY, INSTALLED, STARTED, IMAGE_INFO, CONFIG,
+                 IMAGES / 'system.img', IMAGES / 'vendor.img', IMAGES / 'system.img.stock'):
+        path.unlink(missing_ok=True)
+    VARIANT_FILE.parent.mkdir(parents=True, exist_ok=True)
+    VARIANT_FILE.write_text(kind + '\n')
+    PINNED = pinned()
+    STARTED_HERE = True
+
+
+def run():
+    if len(sys.argv) == 3 and sys.argv[1] == '--reset' and sys.argv[2] in ('vanilla', 'gapps'):
+        reset(sys.argv[2])
+    elif len(sys.argv) != 1:
+        print('usage: ztos-waydroid-images [--reset vanilla|gapps]', file=sys.stderr)
+        return 2
+    try:
+        return main()
+    except BaseException as error:
+        text = str(error) if isinstance(error, SystemExit) and not isinstance(error.code, int) else repr(error)
+        if isinstance(error, subprocess.CalledProcessError):
+            text = f'{" ".join(map(str, error.cmd[:2]))} failed ({error.returncode})'
+        progress('failed', -1, text)
+        raise
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(run())

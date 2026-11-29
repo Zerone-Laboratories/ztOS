@@ -19070,6 +19070,23 @@ static void ctl_command(struct zt_server *server, char *line) {
 		ti_up(server, 9000 + id, t, false);
 	} else if (!strcmp(line, "nav back")) {
 		nav_activate(server, NAV_BACK);	/* as the nav bar's back pressed */
+	} else if (!strcmp(line, "waydroid start") || !strcmp(line, "waydroid stopped")) {
+		/* Settings > waydroid. A setup done since the shell started (its
+		 * watches were never made): made now. "stopped": the owner powered
+		 * Android down, so it is not running rather than "has stopped". */
+		if (g_wd_state == WD_NONE && !g_nested && access(WD_CONFIG, F_OK) == 0) {
+			wd_init(server);
+			g_wd_pending = false;
+		}
+		if (!strcmp(line + 9, "start")) {
+			wd_start(server, "Settings");
+		} else {
+			g_wd_was_ready = false;
+			g_wd_start_ms = 0;
+			g_wd_pending = false;
+			g_wd_queued[0] = 0;
+			wd_eval(server);
+		}
 	} else if (!strcmp(line, "touchmap open")) {
 		tm_open(server);
 	} else if (!strcmp(line, "touchmap close")) {
