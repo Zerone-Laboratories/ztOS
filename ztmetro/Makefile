@@ -21,7 +21,12 @@ endif
 all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
 	coru/ztoscoru notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
 	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial \
-	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring
+	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring memd/zrn-memd
+
+# zrn-memd: the memory manager (root): every app a cgroup of its own with
+# adaptive limits, the shell's and the OS's memory and CPU reserved
+memd/zrn-memd: memd/zrn-memd.c
+	$(CC) $(CFLAGS) $(WARN) -o $@ $<
 
 sounds/ztos-sounds: sounds/ztos-sounds.c
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags libpulse) -o $@ $< $(shell pkg-config --libs libpulse) -lm
@@ -271,6 +276,8 @@ install: check-arch
 	install -Dm755 passcoded/zrn-passcoded /usr/local/sbin/zrn-passcoded
 	install -Dm755 passcoded/zrn-passcode /usr/local/sbin/zrn-passcode
 	install -Dm644 passcoded/zrn-passcoded.service /etc/systemd/system/zrn-passcoded.service
+	install -Dm755 memd/zrn-memd /usr/local/sbin/zrn-memd
+	install -Dm644 memd/zrn-memd.service /etc/systemd/system/zrn-memd.service
 	install -Dm644 passcoded/README.md /usr/local/share/doc/ztos/zrn-passcode.md
 	install -Dm755 keyring/zrn-keyring /usr/local/bin/zrn-keyring
 	install -Dm644 keyring/org.gnome.keyring.SystemPrompter.service /usr/local/share/dbus-1/services/org.gnome.keyring.SystemPrompter.service
@@ -301,11 +308,13 @@ install: check-arch
 # needs, none of the phone's daemons (zrnperfd, modemd, sensord, touchkeyd,
 # the splash); a landscape panel is laid on its side (config `panel_turn`) and
 # desktop/zrn-iio-orient turns it from iio-sensor-proxy's accelerometer.
-DESKTOP = ztmetro apps/ztapps settings/ztsettings notifyd/ztnotifyd sounds/ztos-sounds auth/ztos-polkit-agent
+DESKTOP = ztmetro apps/ztapps settings/ztsettings notifyd/ztnotifyd sounds/ztos-sounds auth/ztos-polkit-agent memd/zrn-memd
 desktop: $(DESKTOP)
 
 install-desktop: $(DESKTOP)
-	install -Dm755 -t /usr/local/bin $(DESKTOP) ztmetro-session desktop/zrn-iio-orient
+	install -Dm755 -t /usr/local/bin $(filter-out memd/zrn-memd,$(DESKTOP)) ztmetro-session desktop/zrn-iio-orient
+	install -Dm755 memd/zrn-memd /usr/local/sbin/zrn-memd
+	install -Dm644 memd/zrn-memd.service /etc/systemd/system/zrn-memd.service
 	install -Dm755 -t /usr/local/bin ../os/overlay/usr/local/bin/ztos-askpass ../os/overlay/usr/local/bin/ztos-bt-state
 	install -Dm644 -t /usr/local/share/fonts/segoe ../os/overlay/usr/local/share/fonts/segoe/*.ttf
 	install -Dm644 -t /usr/local/share/fonts/selawik ../os/fonts/selawik/*
@@ -316,7 +325,7 @@ install-desktop: $(DESKTOP)
 	fc-cache -f >/dev/null 2>&1 || true
 
 clean:
-	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
+	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode memd/zrn-memd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
 		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 

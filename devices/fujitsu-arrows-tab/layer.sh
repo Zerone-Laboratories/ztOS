@@ -37,6 +37,7 @@ cat > "$R/etc/ztoscoru/components" <<'COMP'
 # ztOSCOR-U on the Fujitsu ARROWS Tab: no phone hardware daemons (sensors come
 # from iio-sensor-proxy, sound from PipeWire on HD Audio, no modem).
 # kind|id|argument|title
+unit|zrn-memd.service||Memory management
 session|ztapps||App list
 COMP
 

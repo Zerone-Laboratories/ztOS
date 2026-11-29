@@ -1152,8 +1152,19 @@ static void sort_procs(const char *from, const char *shell, const char *rest) {
  * take them. Done when the shell says it is up and on every apply (the scope
  * is new each login; systemd resets limits on a reload; the shell's own
  * children are moved out of its cgroup each time). */
+/* zrn-memd (memd/) owns the shell's cgroup and memory when it runs: it
+ * rewrites /run/zrn-memd.status every second. Fresh (under 10 s old), this
+ * leaves the shell's cgroups alone; CPU affinity, nice and memlock stay here. */
+static bool memd_running(void) {
+	struct stat st;
+	if (stat("/run/zrn-memd.status", &st) != 0) {
+		return false;
+	}
+	return time(NULL) - st.st_mtime < 10;
+}
+
 static void shell_memory_protect(void) {
-	if (shell_pid <= 0) {
+	if (shell_pid <= 0 || memd_running()) {
 		return;
 	}
 	char path[256], line[256];

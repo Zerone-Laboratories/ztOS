@@ -6,9 +6,12 @@ if [ -w "$thp" ] && ! grep -q '\[deny\]' "$thp"; then
     echo deny > "$thp"
 fi
 
+# zram as a module (the tablet's Arch kernel): load it; built in on the S9
+[ -e /sys/block/zram0 ] || modprobe zram num_devices=1 2>/dev/null || true
+
 # This kernel provides lzo-rle, not lz4. Do not reset an existing swap device.
 if [ -e /sys/block/zram0/disksize ] && [ "$(cat /sys/block/zram0/disksize)" = 0 ]; then
-    echo lzo-rle > /sys/block/zram0/comp_algorithm
+    echo lzo-rle > /sys/block/zram0/comp_algorithm 2>/dev/null || echo zstd > /sys/block/zram0/comp_algorithm 2>/dev/null || true
     echo 1610612736 > /sys/block/zram0/disksize
     mkswap /dev/zram0
 fi
@@ -21,7 +24,15 @@ echo 0 > /proc/sys/vm/page-cluster
 
 # LXC puts Android outside the container service's cgroup. Reclaim softly;
 # leave memory.max unlimited so this policy never imposes an Android OOM cap.
+# zrn-memd, when it runs with its limits on, manages Android's memory.high
+# adaptively ("app 0 android"): leave it to it then.
+memd_on() {
+    st=/run/zrn-memd.status
+    [ -f "$st" ] || return 1
+    [ $(( $(date +%s) - $(stat -c %Y "$st") )) -lt 10 ] || return 1
+    grep -qx 'enabled 1' "$st"
+}
 high=/sys/fs/cgroup/lxc.payload.waydroid/memory.high
-if [ -w "$high" ] && [ "$(cat "$high")" != 1610612736 ]; then
+if ! memd_on && [ -w "$high" ] && [ "$(cat "$high")" != 1610612736 ]; then
     echo 1610612736 > "$high"
 fi

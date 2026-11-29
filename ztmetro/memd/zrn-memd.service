@@ -1,0 +1,18 @@
+[Unit]
+Description=zrn-memd: ztOS's memory manager (the shell's and the OS's memory reserved, each app a limit that follows it)
+# ztOS's other daemons wait for nothing from it; the shell's session may come
+# before or after (it is found each second)
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/zrn-memd
+Restart=always
+RestartSec=1
+StateDirectory=zrn-memd
+OOMScoreAdjust=-900
+MemoryMin=8M
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

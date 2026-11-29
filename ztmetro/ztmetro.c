@@ -10980,7 +10980,20 @@ static void child_priority(void) {
 	setpriority(PRIO_PROCESS, 0, 0);
 }
 
-/* zrnperfd's tickle pauses apps that are not in front: tell it which one is. */
+/* zrn-memd (memd/), if it is running: its pipe, never waited on (no reader:
+ * ENXIO, ignored). It gives each app a cgroup of its own by session id. */
+static void memd_tell(const char *command) {
+	int fd = open("/run/zrn-memd.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd >= 0) {
+		if (write(fd, command, strlen(command)) < 0) {
+			wlr_log(WLR_DEBUG, "zrn-memd did not take '%s'", command);
+		}
+		close(fd);
+	}
+}
+
+/* zrnperfd's tickle pauses apps that are not in front: tell it which one is
+ * (and zrn-memd, which gives the app in front more CPU and memory). */
 static void perf_focus(struct zt_toplevel *toplevel) {
 	char line[512], id[256];
 	bg_normalize(toplevel ? background_id(toplevel) : "-", id);
@@ -10989,8 +11002,12 @@ static void perf_focus(struct zt_toplevel *toplevel) {
 			*c = '_';
 		}
 	}
-	snprintf(line, sizeof(line), "focus %d %s\n", toplevel ? toplevel_pid(toplevel) : 0, id);
+	pid_t pid = toplevel ? toplevel_pid(toplevel) : 0;
+	snprintf(line, sizeof(line), "focus %d %s\n", pid, id);
 	perf_tell(line);
+	pid_t sid = pid > 0 ? getsid(pid) : 0;
+	snprintf(line, sizeof(line), "focus %d\n", sid > 0 ? sid : 0);
+	memd_tell(line);
 }
 
 /* Acknowledge only the package actually visible in the compositor. */
@@ -11396,6 +11413,18 @@ static void launch_core(struct zt_server *server, const char *command) {
 	server->launch_ms = launch_at;
 	server->loading_since = server->launch_ms;
 	wlr_log(WLR_INFO, "launched '%s' as %d", command, pid);
+	{	/* zrn-memd: the app's cgroup, by its session id (the child's setsid: pid) */
+		char memd[300], name[64];
+		const char *base = command + strspn(command, " ");
+		size_t len = strcspn(base, " ");
+		const char *slash = memchr(base, '/', len) ? base + len : NULL;
+		while (slash && slash > base && slash[-1] != '/') slash--;
+		if (slash) { len -= (size_t)(slash - base); base = slash; }
+		snprintf(name, sizeof(name), "%.*s", (int)(len < 63 ? len : 63), base);
+		if (!name[0]) snprintf(name, sizeof(name), "app");
+		snprintf(memd, sizeof(memd), "app %d %s\n", pid, name);
+		memd_tell(memd);
+	}
 	/* turnstile: Start swings away now, the app swings in when it maps */
 	if (!desk_on(server)) start_turn(server, true, 0);
 	wl_event_source_timer_update(server->launch_timer, LAUNCH_WAIT_MS);
@@ -19238,6 +19267,15 @@ static void ctl_command(struct zt_server *server, char *line) {
 		if (!call_front(server)) {
 			call_end_begin(server, false);
 		}
+	} else if (strncmp(line, "appoom ", 7) == 0) {
+		/* appoom NAME: zrn-memd saw the kernel end an app that ran out of
+		 * its memory; say so on the banner (the shell itself is unharmed) */
+		char text[200], name[96];
+		snprintf(name, sizeof(name), "%s", line + 7);
+		for (char *c = name; *c; c++) if (*c == '_') *c = ' ';
+		snprintf(text, sizeof(text), "%s closed: it ran out of memory", name);
+		wlr_log(WLR_ERROR, "zrn-memd: %s", text);
+		if (server->width > 0) wd_toast(server, text);
 	} else if (strncmp(line, "launch ", 7) == 0) {
 		/* launch COMMAND: as if its tile had been tapped */
 		if (server->width > 0 && !server->locked) {

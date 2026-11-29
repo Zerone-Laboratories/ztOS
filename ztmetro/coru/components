@@ -17,4 +17,5 @@ unit|ztoscsf-sensord.service||ztOSCoreSensorFramework: sensors
 unit|ztoscorenetworking-modem.service||ztOSCoreNetworking: modem
 unit|ztoscorenetworking.service||ztOSCoreNetworking: calls, messages, data
 unit|zrnperfd.service||Performance
+unit|zrn-memd.service||Memory management
 session|ztapps||App list
