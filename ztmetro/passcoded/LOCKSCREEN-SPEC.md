@@ -30,7 +30,7 @@ A passcode is required **only** when the most recent `status` said `enabled=1`, 
 	long pc_locked_until, pc_skew;	/* the daemon's wait and clock skew */
 	int pc_failures;
 	char pc_note[96];		/* "wrong PIN", "try again in 0:30" */
-	float pc_shake;			/* the dots' shake on a wrong PIN */
+	float pc_flash;			/* the white bar on a wrong PIN, 1 to 0 */
 ```
 
 Initialise `pc_fd = -1`.
@@ -44,7 +44,7 @@ Call `pc_status_refresh(server)` at two moments:
 
 Use a **non-blocking** `SOCK_SEQPACKET` connection, registered with `wl_event_loop_add_fd`. Never use a blocking `pc_request` on the compositor thread. The reply handler parses `enabled`, `kind`, `length`, `failures`, `locked_until` and `now` with `pc_get`/`pc_get_long`, and sets `pc_required = enabled == 1`. A timer of 700 ms clears `pc_required` (falling back to swipe) if no reply has come by then.
 
-The PIN length is known **before** the owner types, so the dots can be drawn as boxes to fill, as Windows Phone did.
+The PIN length is known **before** the owner types, so the PIN is sent at its last digit, with no `ok` key, as Windows Phone did.
 
 ## 3. Where the unlock happens: ROLE_LOCK release (line ~16262)
 
@@ -72,26 +72,52 @@ if (... the same swipe test ...) {
 
 **Factor the existing unlock body** (from `server->locked = false;` through `wlr_log(WLR_INFO, "unlocked");`) into a function `lock_open(server)`. The swipe path and a right passcode both call it. **This is the only place that sets `locked = false`** (it was the only one at the time of writing). Check for any other unlock path, such as ztmetro.ctl commands or devtest hooks, and route it through `pc_needed()` too. **Exception:** an incoming call keeps its current behaviour (`call_over_lock`). The call screen may cover the lock, but answering a call must never unlock the phone.
 
-## 4. The PIN pad (Metro style)
+## 4. The passcode screen (Windows Phone 8.1)
 
-- **Layout.** The lock photo stays, moved up by the swipe (`lock_y` animates to about `-height * 0.35`, not off the screen). A dark layer (0.6 black) covers the lower part. On it, top to bottom:
-  1. a caption, `enter PIN` (Segoe UI Semilight, 24 pt, lowercase);
-  2. a row of `pc_length` boxes that fill in as digits are typed, using the accent colour for filled boxes. For a password, this is a single text box instead, and the shell keyboard comes up;
-  3. `pc_note`, in 14 pt, using the accent colour for errors and grey for waits;
-  4. a 3×4 pad, the same as in Settings (`settings/passcodepage.h`, `pc_key`): flat filled keys (fg at alpha 0.14), digits in Semilight 30 pt, keys 62 pt tall with 6 pt gaps, and `delete` and `ok` on the bottom row. A pressed key turns the accent colour on press, not on release. Each press plays `ui_sound(UIS_KEY)` and the `HAP_TAP` haptic.
-  5. Below the pad, a text button: **`emergency call`**. It is always present, and works even while a wait is running.
-- **Draw it on the GPU,** like the other lock layers (`layer_draw`): one `pc_layer` drawn once per change, with no per-frame CPU raster ([[ztosmobile-gpu-everything]]).
-- **Under DotMatrix** (`retro_on`), the pad is dots: dot-frame keys, as `zmc_button` draws them. The two styles never mix.
-- **Auto submit:** when `strlen(pc_typed) == pc_length`, send `verify` without waiting for `ok`.
-- **Back key or swipe down:** the pad closes and the lock drops back. Wipe the typed digits.
+Built to match the owner's reference (an HTC 8X on WP 8.1, `enter your password`) and a Lumia
+on WP 8.1 (youtube ml1r27HPnLs, 0:41–0:42 the unlock, 1:01–1:10 typing and a wrong PIN). Revised
+23 Nov 2026; the first version (a pad drawn over the lock, boxes for the digits) is gone.
+
+- **Motion: the lock lifts off its passcode screen, one sheet.** The passcode screen lies under
+  the lock. The swipe lifts the lock with the finger as it always does; the panel (bar, keypad,
+  button) rides up on the lock's bottom edge until its top reaches its place, then stops, and the
+  lock goes on up and off the top (`lock_y` to `-height`, 200 ms, the unlock's own ease). The
+  photo above the panel stays still, the lock's status row over it. Let go short of the
+  threshold and the lock drops back, pushing the panel down before it. Back (nav bar or key) or a
+  swipe down on the screen brings the lock down the same way (220 ms). Nothing under the lock
+  (Start, an app) is drawn while the screen shows (`pc_sheet_shown`, `lock_covers`).
+- **Layout, from the bottom up** (parts of the screen width W, measured on the HTC 8X, 213 px across):
+  the nav bar (black in dark, its own buttons); the panel, `#424949`, ending on the nav bar:
+  1. a bar 0.1784 W tall, `enter your password` centred in white Segoe UI Semibold, sized to be
+     0.568 W wide;
+  2. directly under it a 3×4 keypad edge to edge: keys 0.163 W tall, gaps 0.013 W both ways (the
+     panel shows through), keys `#A4AFB1`, white Segoe UI digits 0.0657 W tall, the last row
+     blank, 0, backspace (an outlined key glyph with an x, 0.0986 W wide);
+  3. 0.028 W under the keys, `emergency call`: a white outline box at x 0.0516 W, 0.4366 W wide,
+     0.108 W tall, Semibold text 0.326 W wide; 0.0376 W of panel under it.
+  On the S9 (360 × 740 points, nav bar 40) the panel is 376 points tall and rests at y 324; the
+  photo is 0–324 (the lock wallpaper without the lock's shades; the lock's accent fade without one).
+- **Typing.** A key turns the accent colour on press, not on release, with `ui_sound(UIS_KEY)` and
+  `HAP_TAP`. The bar shows a white dot per digit, centred, in place of the label. There is no `ok`:
+  the PIN goes at its last digit (`pc_length` from `status`). The dots stay while the daemon checks;
+  the keys go dim (40 % of the way to the key colour, digits at half) until the answer.
+- **Wrong PIN.** The bar turns white with grey text (`incorrect password`; at 3–4 failures
+  `incorrect. N more tries before a wait`) for 1 s, then fades back in 150 ms; typing again clears it
+  at once. `HAP_HEAVY`. A wait holds the white bar with `try again in M:SS`, counting down, the keys
+  dim; `emergency call` stays live.
+- **Draw it on the GPU** (`layer_draw`): four layers drawn once per change, ahead of the swipe
+  (`pc_prepare` from `draw_lock`, the status reply and the touch-down): the photo
+  (`pc_back_layer`), the bar (`pc_box_layer`), the white bar (`pc_note_layer`, drawn at `pc_flash`)
+  and the keys with the button (`pc_layer`). `pc_sheet_render` places them each frame.
+- **Under DotMatrix** (`retro_on`) none of this is drawn; that style's lock is unchanged.
 
 ## 5. The verify call flow
 
-1. Send `verify\npass=<typed>` with `pc_build` on a non-blocking socket, then immediately `explicit_bzero(pc_typed)`. Show the note `checking...` and the loading dots. Disable the pad until the reply comes. While the check runs, send a `zrnperfd` tickle (`/run/zrnperfd.ctl`) so Argon2 does not run on screen-off clock caps (0.5 s with the boost against more than 2 s without).
+1. Send `verify\npass=<typed>` with `pc_build` on a non-blocking socket, then immediately `explicit_bzero(pc_typed)`. The bar keeps the dots (`pc_dots`, a count only). Disable the pad until the reply comes. While the check runs, send a `zrnperfd` tickle (`/run/zrnperfd.ctl`) so Argon2 does not run on screen-off clock caps (0.5 s with the boost against more than 2 s without).
 2. On the reply `ok`: call `lock_open(server)`, which runs the normal unlock animation and sound.
-3. On `error code=wrong`: shake the boxes (a 300 ms damped horizontal shake), play the `HAP_LONG` haptic, and clear the boxes. Set `pc_note`:
-   - `wrong PIN`;
-   - or, once `failures` ≥ 3, `wrong PIN. N more tries before a wait`.
+3. On `error code=wrong`: the white bar (section 4), the `HAP_HEAVY` haptic, the dots cleared. Set `pc_note`:
+   - `incorrect password`;
+   - or, once `failures` ≥ 3, `incorrect. N more tries before a wait`.
 4. On `error code=locked` (or a `wrong` reply that carries a future `locked_until`): disable the pad (keys dimmed to 40 %). Show `try again in M:SS`, counting down on a 1 s timer from `locked_until - (now + skew)`. **Emergency call stays live.** When the wait ends, re-enable the pad.
 5. **Fallbacks** (the rule at the top):
    - On `error code=not-set` (the passcode was turned off meanwhile), or a connection failure, or no reply within 15 s: log the error and call `lock_open(server)`. The owner is never trapped.
@@ -118,6 +144,14 @@ Set `call_over_lock = true` so the dialer may cover the lock. **The lock stays l
 - **After an unlock,** keep no secret in memory (`explicit_bzero`). Log only `passcode ok`, `passcode wrong (n)` and `passcode fallback: reason`, never the digits.
 
 ## 8. Testing
+
+- **Looking at the screen on the phone without the owner's PIN:** `echo "pctest on" > $XDG_RUNTIME_DIR/ztmetro.ctl`
+  while locked, then swipe up (`down`/`move`/`up` on the same pipe). What is typed is judged in the
+  shell against the test PIN `1234` and never sent to the daemon, so no try of the owner's is
+  counted; five wrong wait 30 s. The test PIN opens the lock only when no passcode is set; with one
+  set it only closes the screen. The test ends at the first real finger on the glass (the owner's
+  PIN is then checked by the daemon again), at the unlock, at `pctest off`, or after 5 minutes.
+  `state` on the pipe logs `locked`, `passcode screen`, `lock_y` and `pctest`.
 
 - Test with a test daemon, never the owner's:
   - start it with `zrn-passcoded --dir /run/zrn-pc-test/state --socket /run/zrn-pc-test/sock --allow-exe <test ztmetro path>`;

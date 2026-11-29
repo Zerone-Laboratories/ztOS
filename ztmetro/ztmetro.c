@@ -932,10 +932,10 @@ struct zt_server {
 	uint64_t shade_sig;		/* what the shade's panel was last drawn from (shade_panel_sig) */
 	uint64_t peek_sig;		/* shade_panel_sig when the row over the panel (peek_layer) was last painted */
 	struct wl_event_source *notes_later;	/* a notification come during a pull: the panel once it ends */
-	/* zrn-passcoded (the passcode over the lock; see pc_needed) */
+	/* zrn-passcoded (the passcode screen under the lock; see pc_needed) */
 	bool pc_required;		/* the last status said enabled=1 */
 	uint32_t pc_status_ms;		/* when that status came */
-	int pc_length;			/* the PIN's length: as many boxes */
+	int pc_length;			/* the PIN's length: sent at its last digit */
 	char pc_typed[72];		/* wiped (explicit_bzero) after every send */
 	char pc_sent[72];		/* the one in check, for the keyring; wiped on the verdict */
 	bool keyring_tried;		/* the keyring was opened (or tried) since the shell started */
@@ -946,9 +946,13 @@ struct zt_server {
 	struct wl_event_source *pc_verify_timer, *pc_status_timer, *pc_tick_timer;
 	long pc_locked_until, pc_skew;	/* the daemon's wait and clock skew */
 	int pc_failures;
-	char pc_note[96];		/* "wrong PIN", "try again in 0:30" */
-	float pc_shake;			/* the boxes' shake on a wrong PIN, 1 to 0 */
-	struct zt_layer pc_layer, pc_box_layer;
+	char pc_note[96];		/* "incorrect password", "try again in 0:30" */
+	float pc_flash;			/* the bar turned white with pc_note: 1 shown, 0 gone */
+	int pc_dots;			/* the dots left in the bar while a check runs */
+	bool pc_built;			/* the screen's layers are drawn for this lock */
+	uint32_t pc_test_until;		/* "pctest on": the screen without a passcode, until then */
+	int pc_test_failures;
+	struct zt_layer pc_layer, pc_box_layer, pc_note_layer, pc_back_layer;
 	int demo_saved_timeout;
 	/* the volume keys' banner */
 	int volume;			/* 0..30, as the phone counts it */
@@ -1312,7 +1316,11 @@ static double ftrace_clock(void);
 static void run_detached(const char *, const char *, const char *, const char *);
 static void pc_status_refresh(struct zt_server *server);
 static void pc_pad_close(struct zt_server *server);
-static void pc_render(struct zt_server *server);
+static void pc_sheet_render(struct zt_server *server);
+static bool pc_sheet_shown(struct zt_server *server);
+static void pc_prepare(struct zt_server *server, bool again);
+static bool pc_test_on(struct zt_server *server);
+static void pc_test_end(struct zt_server *server, const char *why);
 static void call_end_begin(struct zt_server *server, bool close_after);
 static struct zt_toplevel *call_front(struct zt_server *server);
 static bool ringing_key(struct zt_server *server, uint32_t keycode);
@@ -8857,6 +8865,9 @@ static void draw_lock(struct zt_server *server) {
 	draw_lock_clock(server);
 	draw_lock_notes(server);
 	lock_lift_sync(server, false);
+	/* and the passcode screen under it, ahead of the swipe (its photo too) */
+	server->pc_built = false;
+	if (server->pc_required || pc_test_on(server)) pc_prepare(server, true);
 }
 
 /* The system sounds (sounds/ztos-sounds.c plays them, indices as its
@@ -8892,6 +8903,10 @@ static void lock(struct zt_server *server) {
 	animate(server, &server->lock_y, 0.0f, 1, 0, true);
 	server->lock_y = 0.0f;
 	server->pc_pad = false;
+	server->pc_pressed = -1;
+	server->pc_dots = 0;
+	anim_stop(server, &server->pc_flash);
+	server->pc_flash = 0.0f;
 	draw_lock(server);
 	pc_status_refresh(server);	/* whether a passcode is to be asked for */
 	wlr_log(WLR_INFO, "locked");
@@ -16124,8 +16139,11 @@ static void lock_open(struct zt_server *server) {
 	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	server->pc_pad = false;
 	server->pc_checking = false;
+	server->pc_dots = 0;
+	server->pc_pressed = -1;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	wl_event_source_timer_update(server->pc_tick_timer, 0);
+	pc_test_end(server, "unlocked");
 	server->locked = false;
 	server->unlock_ms = now_ms() | 1;
 	if (!server->boot_logo_done) {
@@ -16150,7 +16168,7 @@ static void lock_open(struct zt_server *server) {
 	wlr_log(WLR_INFO, "unlocked");
 }
 
-/* ---- the passcode over the lock (zrn-passcoded; passcoded/LOCKSCREEN-SPEC.md) ----
+/* ---- the passcode screen under the lock (zrn-passcoded; passcoded/LOCKSCREEN-SPEC.md) ----
  *
  * The shell never waits on the daemon: every request is a non-blocking
  * SOCK_SEQPACKET connection watched from the event loop, with a timer. A
@@ -16159,15 +16177,70 @@ static void lock_open(struct zt_server *server) {
  * owner in with the swipe, as before. The digits are wiped after every send
  * and never logged. A password (kind alnum) is not typed on the lock yet:
  * Settings offers only a PIN; one set some other way falls back to the swipe
- * (logged). */
+ * (logged).
+ *
+ * Windows Phone 8.1's screen (HTC 8X and Lumia references, 2026-11-23): the
+ * passcode screen lies under the lock. The swipe lifts the lock off the top
+ * as it always does, and the keypad's panel rides up on the lock's bottom
+ * edge, one sheet, until it reaches its place; the lock goes on up and off.
+ * Above the panel the photo stays still, the status row over it. The panel:
+ * a dark bar with "enter your password" (dots as digits are typed; white
+ * with the note on a wrong one), a 3 x 4 keypad of flat light keys edge to
+ * edge with thin gaps (blank, 0, backspace on the last row; the PIN goes at
+ * its last digit), and an outlined "emergency call" at the bottom left. */
 #define PC_STALE_MS	10000
-#define PC_KEYS		12	/* 1-9, delete, 0, ok */
+#define PC_KEYS		12	/* 1-9, (blank), 0, backspace */
+#define PC_BLANK	9
+#define PC_BACKSPACE	11
 #define PC_EMERGENCY	12	/* the hit index of "emergency call" */
+#define PC_NAV		200	/* p->index of a nav button pressed over the screen, + NAV_* */
+#define PC_TEST_MS	300000	/* "pctest on" lasts at most this */
+#define PC_FLASH_MS	1000	/* how long a wrong PIN's white bar stays */
+/* measured on the HTC 8X screenshot (213 px across), as parts of the width */
+#define PC_BAR_H	0.1784	/* the bar */
+#define PC_KEY_H	0.163	/* a key's height */
+#define PC_GAP		0.013	/* between keys, both ways */
+#define PC_EM_GAP	0.028	/* the keypad's foot to the button */
+#define PC_EM_X		0.0516
+#define PC_EM_W		0.4366
+#define PC_EM_H		0.108
+#define PC_FOOT		0.0376	/* under the button, to the panel's end */
+#define PC_LABEL_W	0.568	/* "enter your password" as wide as this */
+#define PC_EM_LABEL_W	0.326	/* "emergency call" */
+#define PC_DIGIT_H	0.0657	/* a digit's height */
 
 static int pc_cb_status(int fd, uint32_t mask, void *data);
 static int pc_cb_verify(int fd, uint32_t mask, void *data);
 static void lock_open(struct zt_server *server);
 static void draw_pc(struct zt_server *server);
+static void draw_pc_bar(struct zt_server *server);
+static void nav_bar_draw(struct zt_server *server, float angle);
+
+/* "pctest on" (the control pipe): the screen shown and typed on without
+ * the owner's passcode, to look at it. What is typed is judged here against
+ * the test PIN 1234 and never sent to the daemon (so no try of the owner's
+ * is counted); five wrong wait 30 s. The test PIN opens the lock only when no
+ * passcode is set (the swipe would open it anyway); with one set it only
+ * closes the screen. Over at the first real finger on the glass (the
+ * owner's PIN is then judged by the daemon again), at the unlock, at
+ * "pctest off", or after PC_TEST_MS. */
+static bool pc_test_on(struct zt_server *server) {
+	return server->pc_test_until && (int32_t)(server->pc_test_until - now_ms()) > 0;
+}
+
+static void pc_test_end(struct zt_server *server, const char *why) {
+	if (!server->pc_test_until) return;
+	server->pc_test_until = 0;
+	server->pc_test_failures = 0;
+	server->pc_locked_until = 0;	/* (the test's wait) */
+	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+	server->pc_note[0] = 0;
+	anim_stop(server, &server->pc_flash);
+	server->pc_flash = 0.0f;
+	wlr_log(WLR_INFO, "passcode: pctest off (%s)", why);
+	pc_status_refresh(server);	/* the real length and wait again */
+	if (server->pc_built) draw_pc(server);
+}
 
 /* a request on a fresh non-blocking connection; the fd, or -1 */
 static int pc_send(const char *msg, size_t len) {
@@ -16192,6 +16265,7 @@ static void pc_drop(struct zt_server *server, bool verify) {
 }
 
 static bool pc_needed(struct zt_server *server) {
+	if (pc_test_on(server)) return true;
 	return server->pc_required && server->pc_status_ms &&
 		now_ms() - server->pc_status_ms < PC_STALE_MS;
 }
@@ -16231,12 +16305,34 @@ static long pc_wait_left(struct zt_server *server) {
 	return left > 0 ? left : 0;
 }
 
+/* the white bar with pc_note: up at once, and (unless a wait holds it) gone
+ * after PC_FLASH_MS */
+static void pc_flash_show(struct zt_server *server, bool hold) {
+	anim_stop(server, &server->pc_flash);
+	server->pc_flash = 1.0f;
+	if (!hold) {
+		animate(server, &server->pc_flash, 0.0f, 150, PC_FLASH_MS, false);
+	}
+	damage(server);
+}
+
+static void pc_flash_hide(struct zt_server *server, bool fade) {
+	anim_stop(server, &server->pc_flash);
+	if (fade && server->pc_flash > 0.0f) {
+		animate(server, &server->pc_flash, 0.0f, 150, 0, false);
+	} else {
+		server->pc_flash = 0.0f;
+	}
+	damage(server);
+}
+
 static void pc_note_wait(struct zt_server *server) {
 	long left = pc_wait_left(server);
 	if (left > 0) {
 		snprintf(server->pc_note, sizeof(server->pc_note), "try again in %ld:%02ld", left / 60, left % 60);
 		server->pc_note_err = false;
 		wl_event_source_timer_update(server->pc_tick_timer, 1000);
+		pc_flash_show(server, true);
 	}
 }
 
@@ -16259,11 +16355,12 @@ static int pc_cb_status(int fd, uint32_t mask, void *data) {
 	}
 	pc_get(reply, "kind", kind, sizeof(kind));
 	bool enabled = pc_get_long(reply, "enabled", 0) == 1;
-	server->pc_length = (int)pc_get_long(reply, "length", 0);
-	if (enabled && (strcmp(kind, "pin") || server->pc_length < 4 || server->pc_length > 16)) {
+	int length = (int)pc_get_long(reply, "length", 0);
+	if (enabled && (strcmp(kind, "pin") || length < 4 || length > 16)) {
 		wlr_log(WLR_ERROR, "passcode: kind %s not typed on the lock yet, falling back to swipe", kind);
 		enabled = false;
 	}
+	bool was_required = server->pc_required;
 	server->pc_required = enabled;
 	server->pc_status_ms = now_ms() | 1;
 	if (!enabled && !server->locked && !server->keyring_tried) {
@@ -16272,7 +16369,14 @@ static int pc_cb_status(int fd, uint32_t mask, void *data) {
 		 * keyring (2026-11-28); opened now, as the swipe would have */
 		keyring_open(server, "");
 	}
+	server->pc_length = length;
+	if (pc_test_on(server)) {
+		return 0;	/* (the test's waits are its own) */
+	}
 	pc_take_wait(server, reply);
+	if (enabled && server->locked && (!was_required || !server->pc_built)) {
+		pc_prepare(server, false);	/* drawn before the swipe that needs it */
+	}
 	if (!enabled && server->pc_pad) {
 		server->pc_pad = false;	/* turned off meanwhile: the plain lock again */
 		explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
@@ -16289,15 +16393,18 @@ static void pc_pad_open(struct zt_server *server) {
 	server->pc_pad = true;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	server->pc_note[0] = 0;
+	server->pc_dots = 0;
 	server->pc_pressed = -1;
+	pc_flash_hide(server, false);
 	pc_note_wait(server);
-	/* the lock settles back (the finger lifted it): only the photo shows
-	 * round the pad, never what is under the lock; the clock and the
-	 * notification row go while the pad is up */
-	animate(server, &server->lock_y, 0.0f, 220, 0, false);
+	pc_prepare(server, false);
+	/* the lock goes on up and off, as an unlock's does; the panel riding
+	 * on its bottom edge stops at its place (pc_sheet_render) */
+	animate(server, &server->lock_y, (float)-server->height, 200, 0, false);
+	hap(server, HAP_TAP, HG_SLIDE);
 	draw_pc(server);
 	pc_status_refresh(server);	/* (a wait set meanwhile shows) */
-	wlr_log(WLR_INFO, "passcode: pad up");
+	wlr_log(WLR_INFO, "passcode: screen up%s", pc_test_on(server) ? " (pctest)" : "");
 }
 
 static void pc_pad_close(struct zt_server *server) {
@@ -16305,15 +16412,19 @@ static void pc_pad_close(struct zt_server *server) {
 	server->pc_pad = false;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
+	server->pc_dots = 0;
 	pc_drop(server, true);
 	server->pc_checking = false;
+	server->pc_pressed = -1;
+	/* the lock comes back down, pushing the panel down before it */
 	animate(server, &server->lock_y, 0.0f, 220, 0, false);
-	damage(server);
+	draw_pc(server);
 }
 
-/* the answer to a check: in, a shake, a wait, or (anything odd) the swipe */
+/* the answer to a check: in, the white bar, a wait, or (anything odd) the swipe */
 static void pc_verdict(struct zt_server *server, const char *reply) {
 	server->pc_checking = false;
+	server->pc_dots = 0;
 	char code[24] = "";
 	if (reply && pc_ok(reply)) {
 		wlr_log(WLR_INFO, "passcode ok");
@@ -16328,17 +16439,18 @@ static void pc_verdict(struct zt_server *server, const char *reply) {
 	if (reply && (!strcmp(code, "wrong") || !strcmp(code, "locked"))) {
 		pc_take_wait(server, reply);
 		wlr_log(WLR_INFO, "passcode wrong (%d)", server->pc_failures);
-		server->pc_shake = 1.0f;
-		animate(server, &server->pc_shake, 0.0f, 300, 0, true);
 		hap(server, HAP_HEAVY, HG_SYSTEM);
 		server->pc_note_err = true;
 		if (!strcmp(code, "locked") || pc_wait_left(server) > 0) {
 			pc_note_wait(server);
-		} else if (server->pc_failures >= 3 && server->pc_failures < 5) {
-			snprintf(server->pc_note, sizeof(server->pc_note), "wrong PIN. %d more tr%s before a wait",
-				5 - server->pc_failures, 5 - server->pc_failures == 1 ? "y" : "ies");
 		} else {
-			snprintf(server->pc_note, sizeof(server->pc_note), "wrong PIN");
+			if (server->pc_failures >= 3 && server->pc_failures < 5) {
+				snprintf(server->pc_note, sizeof(server->pc_note), "incorrect. %d more tr%s before a wait",
+					5 - server->pc_failures, 5 - server->pc_failures == 1 ? "y" : "ies");
+			} else {
+				snprintf(server->pc_note, sizeof(server->pc_note), "incorrect password");
+			}
+			pc_flash_show(server, false);
 		}
 		draw_pc(server);
 		return;
@@ -16372,13 +16484,43 @@ static int pc_tick(void *data) {
 		pc_note_wait(server);
 	} else {
 		server->pc_locked_until = 0;
-		server->pc_note[0] = 0;
+		pc_flash_hide(server, true);	/* (the note goes with the bar) */
 	}
 	draw_pc(server);
 	return 0;
 }
 
+/* "pctest": what the daemon would answer, from the test PIN 1234 (never sent
+ * anywhere); five wrong in a row wait 30 s, as the daemon's first wait */
+static void pc_test_verdict(struct zt_server *server, bool right) {
+	char reply[160];
+	if (right && server->pc_required) {
+		server->pc_test_failures = 0;
+		server->pc_dots = 0;
+		wlr_log(WLR_INFO, "passcode: pctest right; a passcode is set, so the lock stays shut");
+		pc_pad_close(server);
+		return;
+	}
+	if (right) {
+		server->pc_test_failures = 0;
+		snprintf(reply, sizeof(reply), "ok\n");
+	} else {
+		int f = ++server->pc_test_failures;
+		long now = (long)time(NULL);
+		snprintf(reply, sizeof(reply), "error\ncode=wrong\nfailures=%d\nnow=%ld\nlocked_until=%ld\n",
+			f, now, f >= 5 ? now + 30 : 0L);
+	}
+	pc_verdict(server, reply);
+}
+
 static void pc_submit(struct zt_server *server) {
+	server->pc_dots = (int)strlen(server->pc_typed);
+	if (pc_test_on(server)) {
+		bool right = !strcmp(server->pc_typed, "1234");
+		explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+		pc_test_verdict(server, right);
+		return;
+	}
 	char msg[128];
 	int len = snprintf(msg, sizeof(msg), "verify\npass=%s", server->pc_typed);
 	memcpy(server->pc_sent, server->pc_typed, sizeof(server->pc_sent));
@@ -16393,131 +16535,239 @@ static void pc_submit(struct zt_server *server) {
 	motion_lease(now_ms() + 2500);	/* Argon2 at the clocks of a moving screen, not idle ones */
 	server->pc_watch = wl_event_loop_add_fd(server->loop, server->pc_fd, WL_EVENT_READABLE, pc_cb_verify, server);
 	wl_event_source_timer_update(server->pc_verify_timer, PC_TIMEOUT_CHECK_MS);
-	snprintf(server->pc_note, sizeof(server->pc_note), "checking...");
-	server->pc_note_err = false;
+	/* (the dots stay in the bar and the keys go dim while it checks) */
 	draw_pc(server);
 }
 
-/* the pad's geometry, in view points. Upright: the panel from 0.26 of the
- * height down, the keys across under the boxes. Landscape (a turned panel,
- * whose view is too short for that): the panel over the whole view, the key
- * grid on the right half centred between the status row and the bottom, and
- * on the left "enter PIN" level with the grid's top, the boxes, the note,
- * and "emergency call" level with the grid's bottom. */
-struct pc_geo { double W, H, top, box_y, note_y, keys_y, kx, kw, kh, gap, em_x, em_y, em_w; bool land; };
+/* the panel's geometry, in screen points: `top` where it rests (the bar's
+ * top edge), the rest from that top */
+struct pc_geo { double top, bar_h, keys_y, kw, kh, gap, em_x, em_y, em_w, em_h, h; };
 static struct pc_geo pc_geo(struct zt_server *server) {
 	struct pc_geo g;
-	g.W = view_w(server);
-	g.H = view_h(server);
-	g.land = g.W > g.H;
-	g.gap = 6;
-	g.kh = 62;
-	g.em_w = text_width("emergency call", FONT_SEMILIGHT, 17) + 28;
-	if (g.land) {
-		double grid = 4 * g.kh + 3 * g.gap;
-		g.keys_y = round(STATUS_H + (g.H - STATUS_H - grid) / 2);
-		g.kx = round(g.W / 2 + 12);
-		g.kw = (g.W - 24 - g.kx - 2 * g.gap) / 3;
-		g.top = g.keys_y - 8 - 16;	/* (so that the text's capitals stand level with the grid's top) */
-		g.box_y = g.top + 62;	/* (the text, boxes and note spaced as upright) */
-		g.note_y = g.box_y + 46;
-		g.em_x = 24;
-		g.em_y = g.keys_y + grid - 38 - 3;	/* (the button sits 3 into its 44 row) */
-		return g;
-	}
-	g.top = g.H * 0.26;
-	g.box_y = g.top + 62;
-	g.note_y = g.box_y + 46;
-	g.keys_y = g.note_y + 28;
-	g.kx = 24;
-	g.kw = (g.W - 2 * 24 - 2 * g.gap) / 3;
-	g.em_y = g.keys_y + 4 * (g.kh + g.gap) + 4;
-	g.em_x = (g.W - g.em_w) / 2;
+	double W = server->width;
+	g.bar_h = round(W * PC_BAR_H);
+	g.kh = round(W * PC_KEY_H);
+	g.gap = W * PC_GAP;
+	g.kw = (W - 2 * g.gap) / 3;
+	g.keys_y = g.bar_h;
+	g.em_y = g.keys_y + 4 * g.kh + 3 * g.gap + W * PC_EM_GAP;
+	g.em_x = W * PC_EM_X;
+	g.em_w = W * PC_EM_W;
+	g.em_h = W * PC_EM_H;
+	g.h = ceil(g.em_y + g.em_h + W * PC_FOOT);
+	g.top = server->height - NAV_H - g.h;
+	if (g.top < STATUS_H) g.top = STATUS_H;
 	return g;
 }
 
-/* which key (0..11), PC_EMERGENCY, or -1 */
-static int pc_hit(struct zt_server *server, double x, double y) {
+/* where the panel's top is now: on the lock's bottom edge while that is
+ * below its place, else at its place */
+static double pc_panel_y(struct zt_server *server) {
 	struct pc_geo g = pc_geo(server);
-	if (g.land ? x >= g.em_x - 12 && x < g.em_x + g.em_w + 12 && y >= g.em_y && y < g.em_y + 44 :
-			y >= g.em_y && y < g.em_y + 44) return PC_EMERGENCY;
-	if (y < g.keys_y || x < g.kx || x >= g.kx + 3 * g.kw + 2 * g.gap) return -1;
-	int row = (int)((y - g.keys_y) / (g.kh + g.gap)), col = (int)((x - g.kx) / (g.kw + g.gap));
-	if (row > 3 || col > 2) return -1;
-	return row * 3 + col;
+	double edge = server->height + server->lock_y;
+	return edge > g.top ? edge : g.top;
 }
 
+/* which key (0..11), PC_EMERGENCY, or -1 (the blank key is none) */
+static int pc_hit(struct zt_server *server, double x, double y) {
+	struct pc_geo g = pc_geo(server);
+	double top = pc_panel_y(server), ky = top + g.keys_y;
+	if (y >= top + g.em_y - 8 && y < top + g.em_y + g.em_h + 8 && x < g.em_x + g.em_w + 12) return PC_EMERGENCY;
+	if (y < ky || y >= ky + 4 * g.kh + 3 * g.gap || x < 0 || x >= server->width) return -1;
+	int row = (int)((y - ky) / (g.kh + g.gap)), col = (int)(x / (g.kw + g.gap));
+	if (row > 3) row = 3;
+	if (col > 2) col = 2;
+	int k = row * 3 + col;
+	return k == PC_BLANK ? -1 : k;
+}
+
+#define PC_PANEL_RGB	0.259, 0.286, 0.286	/* #424949, the panel and the bar */
+#define PC_KEY_RGB	0.643, 0.686, 0.694	/* #A4AFB1, a key */
+
+/* a font size at which `text` is `w` points wide */
+static double pc_fit(const char *text, const char *font, double w) {
+	double at = text_width(text, font, 20);
+	return at > 0 ? 20 * w / at : 20;
+}
+
+/* the backspace key's glyph: a key outline pointing left with an x in it */
+static void pc_backspace_glyph(cairo_t *cr, double cx, double cy, double w) {
+	double h = w * 0.62, x0 = cx - w / 2, x1 = cx + w / 2, y0 = cy - h / 2, y1 = cy + h / 2, tip = h * 0.5;
+	cairo_set_line_width(cr, w * 0.07);
+	cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
+	cairo_move_to(cr, x0, cy);
+	cairo_line_to(cr, x0 + tip, y0);
+	cairo_line_to(cr, x1, y0);
+	cairo_line_to(cr, x1, y1);
+	cairo_line_to(cr, x0 + tip, y1);
+	cairo_close_path(cr);
+	cairo_stroke(cr);
+	double xc = (x0 + tip + x1) / 2 + w * 0.02, r = h * 0.2;
+	cairo_set_line_width(cr, w * 0.065);
+	cairo_move_to(cr, xc - r, cy - r); cairo_line_to(cr, xc + r, cy + r);
+	cairo_move_to(cr, xc + r, cy - r); cairo_line_to(cr, xc - r, cy + r);
+	cairo_stroke(cr);
+}
+
+/* The bar: "enter your password", or a dot a digit; and over it (pc_flash)
+ * the same strip white, with the note in grey */
+static void draw_pc_bar(struct zt_server *server) {
+	if (!server->width) return;
+	struct pc_geo g = pc_geo(server);
+	double W = server->width;
+	cairo_t *cr;
+	struct zt_buffer *bb = zt_buffer_create(server, W, g.bar_h, &cr);
+	cairo_set_source_rgb(cr, PC_PANEL_RGB);
+	cairo_paint(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	int dots = server->pc_checking ? server->pc_dots : (int)strlen(server->pc_typed);
+	const char *label = "enter your password";
+	double size = pc_fit(label, FONT_SEMIBOLD, W * PC_LABEL_W);
+	if (dots > 0) {
+		double d = size * 0.36, pitch = size * 0.62, x = (W - (dots - 1) * pitch) / 2;
+		for (int i = 0; i < dots; i++) {
+			cairo_arc(cr, x + i * pitch, g.bar_h / 2, d / 2, 0, 2 * M_PI);
+			cairo_fill(cr);
+		}
+	} else {
+		draw_text(cr, label, FONT_SEMIBOLD, size, 0, 0, W, g.bar_h, true);
+	}
+	zt_buffer_show(server, &server->pc_box_layer, bb, cr, W, g.bar_h);
+	struct zt_buffer *nb = zt_buffer_create(server, W, g.bar_h, &cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_paint(cr);
+	if (server->pc_note[0]) {
+		double ns = pc_fit(server->pc_note, FONT_REGULAR, W * 0.9);
+		if (ns > size) ns = size;
+		cairo_set_source_rgb(cr, 0.45, 0.45, 0.45);
+		draw_text(cr, server->pc_note, FONT_REGULAR, ns, 0, 0, W, g.bar_h, true);
+	}
+	zt_buffer_show(server, &server->pc_note_layer, nb, cr, W, g.bar_h);
+}
+
+/* The keys and the emergency call button, under the bar */
 static void draw_pc(struct zt_server *server) {
 	if (!server->width) return;
 	struct pc_geo g = pc_geo(server);
-	double W = g.W, H = g.H, panel_top = g.land ? 0 : g.top;
+	double W = server->width, H = g.h - g.bar_h;
 	double ar = ((server->accent >> 16) & 0xff) / 255.0, ag = ((server->accent >> 8) & 0xff) / 255.0,
 		ab = (server->accent & 0xff) / 255.0;
 	bool waiting = pc_wait_left(server) > 0, off = waiting || server->pc_checking;
 	cairo_t *cr;
 	struct zt_buffer *buffer = zt_buffer_create(server, W, H, &cr);
-	cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0);
+	cairo_set_source_rgb(cr, PC_PANEL_RGB);
 	cairo_paint(cr);
-	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-	cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
-	cairo_rectangle(cr, 0, panel_top, W, H - panel_top);
-	cairo_fill(cr);
-	cairo_set_source_rgb(cr, 1, 1, 1);
-	draw_text(cr, "enter PIN", FONT_SEMILIGHT, 24, 24, g.top + 16, 0, 0, false);
-	if (server->pc_note[0]) {
-		if (server->pc_note_err) cairo_set_source_rgb(cr, ar, ag, ab);
-		else cairo_set_source_rgb(cr, 0.65, 0.65, 0.65);
-		draw_text(cr, server->pc_note, FONT_REGULAR, 14, 24, g.note_y, 0, 0, false);
-	}
-	static const char *labels[PC_KEYS] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "delete", "0", "ok" };
+	double dsize = W * PC_DIGIT_H / 0.70;	/* (Segoe's figures are 0.70 of the size) */
 	for (int i = 0; i < PC_KEYS; i++) {
-		double x = g.kx + (i % 3) * (g.kw + g.gap), y = g.keys_y + (i / 3) * (g.kh + g.gap);
+		double x = (i % 3) * (g.kw + g.gap), y = (i / 3) * (g.kh + g.gap);
 		bool down = server->pc_pressed == i && !off;
 		if (down) cairo_set_source_rgb(cr, ar, ag, ab);
-		else cairo_set_source_rgba(cr, 1, 1, 1, off ? 0.14 * 0.4 : 0.14);
+		else if (off) cairo_set_source_rgb(cr, 0.259 + (0.643 - 0.259) * 0.4, 0.286 + (0.686 - 0.286) * 0.4,
+			0.286 + (0.694 - 0.286) * 0.4);
+		else cairo_set_source_rgb(cr, PC_KEY_RGB);
 		cairo_rectangle(cr, x, y, g.kw, g.kh);
 		cairo_fill(cr);
-		cairo_set_source_rgba(cr, 1, 1, 1, off ? 0.4 : 1.0);
-		bool word = strlen(labels[i]) > 1;
-		draw_text(cr, labels[i], word ? FONT_REGULAR : FONT_SEMILIGHT, word ? 17 : 30, x, y, g.kw, g.kh, true);
-	}
-	cairo_set_source_rgb(cr, 1, 1, 1);
-	cairo_set_line_width(cr, 2);
-	double ew = g.em_w;
-	cairo_rectangle(cr, g.em_x, g.em_y + 3, ew, 38);
-	if (server->pc_pressed == PC_EMERGENCY) cairo_fill(cr); else cairo_stroke(cr);
-	if (server->pc_pressed == PC_EMERGENCY) cairo_set_source_rgb(cr, 0, 0, 0);
-	draw_text(cr, "emergency call", FONT_SEMILIGHT, 17, g.em_x, g.em_y + 3, ew, 38, true);
-	zt_buffer_show(server, &server->pc_layer, buffer, cr, W, H);
-	/* the boxes, a layer of their own: they shake without a redraw */
-	struct zt_buffer *bb = zt_buffer_create(server, W, 40, &cr);
-	int n = server->pc_length > 0 ? server->pc_length : 4, typed = (int)strlen(server->pc_typed);
-	double bw = 22, bgap = 10, bx = 24;
-	for (int i = 0; i < n; i++) {
-		if (i < typed) {
-			cairo_set_source_rgb(cr, ar, ag, ab);
-			cairo_rectangle(cr, bx + i * (bw + bgap), 4, bw, 30);
-			cairo_fill(cr);
+		if (i == PC_BLANK) continue;
+		cairo_set_source_rgba(cr, 1, 1, 1, off ? 0.5 : 1.0);
+		if (i == PC_BACKSPACE) {
+			pc_backspace_glyph(cr, x + g.kw / 2, y + g.kh / 2, W * 0.0986);
 		} else {
-			cairo_set_source_rgb(cr, 1, 1, 1);
-			cairo_set_line_width(cr, 2);
-			cairo_rectangle(cr, bx + i * (bw + bgap) + 1, 5, bw - 2, 28);
-			cairo_stroke(cr);
+			char d[2] = { (char)(i == 10 ? '0' : '1' + i), 0 };
+			draw_text(cr, d, FONT_REGULAR, dsize, x, y, g.kw, g.kh, true);
 		}
 	}
-	zt_buffer_show(server, &server->pc_box_layer, bb, cr, W, 40);
+	/* emergency call: works through a wait too */
+	double ey = g.em_y - g.bar_h, lw = fmax(2.0, W * 0.0075);
+	const char *em = "emergency call";
+	double esize = pc_fit(em, FONT_SEMIBOLD, W * PC_EM_LABEL_W);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_set_line_width(cr, lw);
+	if (server->pc_pressed == PC_EMERGENCY) {
+		cairo_rectangle(cr, g.em_x, ey, g.em_w, g.em_h);
+		cairo_fill(cr);
+		cairo_set_source_rgb(cr, 0, 0, 0);
+	} else {
+		cairo_rectangle(cr, g.em_x + lw / 2, ey + lw / 2, g.em_w - lw, g.em_h - lw);
+		cairo_stroke(cr);
+	}
+	draw_text(cr, em, FONT_SEMIBOLD, esize, g.em_x, ey, g.em_w, g.em_h, true);
+	zt_buffer_show(server, &server->pc_layer, buffer, cr, W, H);
+	draw_pc_bar(server);
 	damage(server);
 }
 
-/* the pad drawn over the lock (render): the boxes shaken by pc_shake */
-static void pc_render(struct zt_server *server) {
-	if (!server->pc_pad || !server->locked || !server->pc_layer.tex) return;
-	layer_draw(server, &server->pc_layer, 0, 0, 1.0f);
-	if (server->pc_box_layer.tex) {
-		float s = server->pc_shake;
-		float dx = s > 0 ? 14.0f * s * sinf(s * 6.0f * (float)M_PI) : 0;
-		layer_draw(server, &server->pc_box_layer, dx, (float)pc_geo(server).box_y, 1.0f);
+/* The photo above the panel, still: the lock's picture without its shades
+ * (or the lock's accent fade without one) */
+static void draw_pc_back(struct zt_server *server) {
+	struct pc_geo g = pc_geo(server);
+	double W = server->width, H = server->height;
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, W, g.top, &cr);
+	if (server->lock_wall) {
+		cairo_save(cr);
+		cairo_scale(cr, 1.0 / server->scale, 1.0 / server->scale);
+		cairo_set_source_surface(cr, server->lock_wall, 0, 0);
+		cairo_paint(cr);
+		cairo_restore(cr);
+	} else {
+		double r = ((server->accent >> 16) & 0xff) / 255.0, gg = ((server->accent >> 8) & 0xff) / 255.0,
+			b = (server->accent & 0xff) / 255.0;
+		cairo_pattern_t *fade = cairo_pattern_create_linear(0, 0, 0, H);
+		cairo_pattern_add_color_stop_rgb(fade, 0.0, 0, 0, 0);
+		cairo_pattern_add_color_stop_rgb(fade, 0.25, 0, 0, 0);
+		cairo_pattern_add_color_stop_rgb(fade, 1.0, r * 0.5, gg * 0.5, b * 0.5);
+		cairo_set_source(cr, fade);
+		cairo_paint(cr);
+		cairo_pattern_destroy(fade);
+	}
+	zt_buffer_show(server, &server->pc_back_layer, buffer, cr, W, g.top);
+}
+
+/* The screen's layers, drawn ahead of the swipe that shows them (a photo
+ * painted in the swipe's first frame would stall it); `again` after the
+ * lock or its photo changed */
+static void pc_prepare(struct zt_server *server, bool again) {
+	if (!server->width || retro_on(server)) return;
+	if (again) server->pc_built = false;
+	if (server->pc_built) return;
+	draw_pc_back(server);
+	draw_pc(server);
+	server->pc_built = true;
+}
+
+/* the screen shows while the lock is lifted with a passcode to ask for, and
+ * while the pad is up; then nothing under the lock is drawn */
+static bool pc_sheet_shown(struct zt_server *server) {
+	return server->locked && !retro_on(server) && server->pc_built && server->pc_back_layer.tex &&
+		(server->pc_pad || ((server->pc_required || pc_test_on(server)) && server->lock_y < -0.5f));
+}
+
+/* the screen, under the lock (render_frame): the still photo and its status
+ * row, the panel at pc_panel_y, the nav bar on its own ground */
+static void pc_sheet_render(struct zt_server *server) {
+	struct pc_geo g = pc_geo(server);
+	float edge = (float)server->height + server->lock_y;
+	float top = (float)pc_panel_y(server);
+	if (edge < g.top) {	/* (what of the photo the lock has left) */
+		layer_draw(server, &server->pc_back_layer, 0, 0, 1.0f);
+		if (server->lock_status_layer.tex) layer_draw(server, &server->lock_status_layer, 0, 0, 1.0f);
+		plug_over(server, 0.0f, true);
+	}
+	if (top < server->height) {
+		layer_draw(server, &server->pc_box_layer, 0, top, 1.0f);
+		if (server->pc_flash > 0.0f && server->pc_note_layer.tex) {
+			layer_draw(server, &server->pc_note_layer, 0, top, server->pc_flash > 1.0f ? 1.0f : server->pc_flash);
+		}
+		layer_draw(server, &server->pc_layer, 0, top + (float)g.bar_h, 1.0f);
+	}
+	if (NAV_H > 0) {
+		float m[16];
+		mat_identity(m);
+		mat_translate(m, 0, (float)(server->height - NAV_H));
+		mat_scale(m, server->width, (float)NAV_H);
+		quad(server, GL_TEXTURE_2D, shell_light(server) ? server->white_tex : server->black_tex, m, 1.0f,
+			false, false, 1.0f, 1.0f);
+		nav_bar_draw(server, 0.0f);
 	}
 }
 
@@ -16527,8 +16777,17 @@ static void pc_emergency(struct zt_server *server) {
 	run_detached("/bin/sh", "-c", "exec env ZTMETRO_NO_ENTRANCE=1 ztphone --emergency", NULL);
 }
 
-/* a finger on the pad (touch down): which key, lit at once */
+/* a finger on the screen (touch down): which key, lit at once; or a nav
+ * button (only back does anything here: the lock comes down again) */
 static void pc_touch_down(struct zt_server *server, struct touch_point *p, double x, double y) {
+	if (NAV_H > 0 && y >= server->height - NAV_H) {
+		int i = (int)(x / (server->width / 3.0));
+		p->index = PC_NAV + (i > NAV_SEARCH ? NAV_SEARCH : i);
+		server->nav_pressed = p->index - PC_NAV;
+		draw_nav(server);
+		hap(server, HAP_TAP, HG_NAV);
+		return;
+	}
 	int k = pc_hit(server, x, y);
 	bool off = pc_wait_left(server) > 0 || server->pc_checking;
 	p->index = k >= 0 && (k == PC_EMERGENCY || !off) ? 100 + k : -1;
@@ -16542,6 +16801,12 @@ static void pc_touch_down(struct zt_server *server, struct touch_point *p, doubl
 
 /* the finger lifted: the key's action, or a swipe down closing the pad */
 static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool cancelled) {
+	if (p->index >= PC_NAV) {
+		server->nav_pressed = -1;
+		draw_nav(server);
+		if (!cancelled && p->index - PC_NAV == NAV_BACK) pc_pad_close(server);
+		return;
+	}
 	int k = p->index >= 100 ? p->index - 100 : -1;
 	bool was = server->pc_pressed >= 0;
 	server->pc_pressed = -1;
@@ -16560,16 +16825,15 @@ static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool ca
 	}
 	if (pc_wait_left(server) > 0 || server->pc_checking) return;
 	size_t len = strlen(server->pc_typed);
-	if (k == 9) {
+	if (k == PC_BACKSPACE) {
 		if (len) server->pc_typed[len - 1] = 0;
-	} else if (k == 11) {
-		if (len >= 4) { pc_submit(server); return; }
 	} else if (len + 1 < sizeof(server->pc_typed) && (int)len < 16) {
 		server->pc_typed[len] = (char)(k == 10 ? '0' : '1' + k);
 		server->pc_typed[len + 1] = 0;
-		if (server->pc_note_err) server->pc_note[0] = 0;
-		if ((int)len + 1 == server->pc_length) {	/* the last digit: sent at once */
-			draw_pc(server);
+		pc_flash_hide(server, false);	/* typing again: the bar is the dots' */
+		int want = pc_test_on(server) ? 4 : server->pc_length >= 4 ? server->pc_length : 4;
+		if ((int)len + 1 == want) {
+			draw_pc(server);	/* the last digit: its dot, and sent at once */
 			pc_submit(server);
 			return;
 		}
@@ -16593,6 +16857,9 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	}
 	if (!server->screen_on) {
 		return;	/* asleep: the glass does nothing until the power key */
+	}
+	if (id < 1000 && server->pc_test_until) {
+		pc_test_end(server, "a finger on the glass");	/* (the control pipe's are 1000 up) */
 	}
     if (!server->locked && server->android_compiling && server->pending_pid > 0 && !server->shown) {
         /* (draw_loading's "Compiling" panel, in the apps' area of the view) */
@@ -16788,7 +17055,10 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 			pc_touch_down(server, p, x, y);	/* (the pad is laid out in the view) */
 			return;
 		}
-		if (!retro_on(server)) pc_status_refresh(server);	/* fresh by the time the swipe ends */
+		if (!retro_on(server)) {
+			pc_status_refresh(server);	/* fresh by the time the swipe ends */
+			if (server->pc_required || pc_test_on(server)) pc_prepare(server, false);	/* (drawn once) */
+		}
 		if (retro_on(server)) {
 			/* the DotMatrix lock: only its box unlocks, swiped across */
 			float x0, y0, x1, y1;
@@ -17689,7 +17959,7 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		}
 		if (dm_swiped || (!retro_on(server) && !cancelled && p->y - p->y0 < -view_h(server) / 5.0)) {
 			if (pc_needed(server) && !retro_on(server)) {
-				pc_pad_open(server);	/* the lock rises and the pad comes up */
+				pc_pad_open(server);	/* the lock goes off the top, the panel up with it */
 				break;
 			}
 			if (server->pc_required) wlr_log(WLR_ERROR, "passcode: status stale, falling back to swipe");
@@ -18807,6 +19077,18 @@ static void ctl_command(struct zt_server *server, char *line) {
 	} else if (sscanf(line, "tap %lf %lf", &x, &y) == 2) {
 		touch_begin(server, 1999, x, y, t);
 		touch_end(server, 1999, t + 30, false);
+	} else if (!strcmp(line, "pctest on") || !strcmp(line, "pctest off")) {
+		/* the passcode screen without a passcode, to look at (pc_test_on) */
+		if (line[8] == 'n') {
+			explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+			server->pc_test_until = (now_ms() + PC_TEST_MS) | 1;
+			server->pc_test_failures = 0;
+			server->pc_locked_until = 0;
+			if (server->locked) pc_prepare(server, true);
+			wlr_log(WLR_INFO, "passcode: pctest on (test PIN 1234, %d s)", PC_TEST_MS / 1000);
+		} else {
+			pc_test_end(server, "asked");
+		}
 	} else if (strncmp(line, "modem", 5) == 0) {
 		/* ztoscorenetworkingd: the SIM, the signal or the network changed */
 		modem_read(server);
@@ -19385,6 +19667,8 @@ static void ctl_command(struct zt_server *server, char *line) {
 			server->osk_visible, server->osk_symbols ? "(symbols)" : "",
 			app_height(server), server->scroll, server->page, server->list_scroll,
 			server->n_items, server->editing, server->edit, server->menu_open, server->n_tiles);
+		wlr_log(WLR_INFO, "state: locked=%d passcode screen=%d lock_y=%.0f pctest=%d",
+			server->locked, server->pc_pad, server->lock_y, pc_test_on(server));
 		wlr_log(WLR_INFO, "state: orient=%d sensor=%d forced=%d rotation=%d lock=%d phase=%d "
 			"view=%dx%d content=%d,%d %dx%d",
 			server->orient, server->orient_sensor, server->orient_forced,
@@ -23142,7 +23426,8 @@ static void render_frame(struct zt_server *server) {
 	bool lock_shown = server->lock_layer.tex && (server->locked || server->lock_y > 1.0f - view_h(server)) &&
 		!retro_on(server);
 	float under = lock_shown ? server->lock_y + view_h(server) : 0.0f;	/* the first row it leaves */
-	bool lock_covers = lock_shown && under >= view_h(server) - 0.5f;
+	/* (lifted off its passcode screen, the lock and that screen cover all) */
+	bool lock_covers = lock_shown && (under >= view_h(server) - 0.5f || pc_sheet_shown(server));
 	/* (turned, the rows it leaves are the view's, across the glass: all drawn) */
 	int under_top = lock_shown && under > 0.5f && server->orient == 0 ? (int)floorf(under * server->scale) : 0;
 	/* The action centre's panel and the nav bar are opaque black as well, and
@@ -23878,55 +24163,61 @@ static void render_frame(struct zt_server *server) {
 		view_end(server);
 	}
 	if (server->lock_layer.tex && (server->locked || server->lock_y > 1.0f - view_h(server)) && !retro_on(server)) {
-		view_begin(server);	/* (laid out in the view: landscape on a turned panel) */
-		layer_draw(server, &server->lock_layer, 0, server->lock_y, 1.0f);
-		bool lock_bar_turned = fabsf(bar_angle) >= 0.01f;
-		if (server->lock_status_layer.tex && !lock_bar_turned) {
-			layer_draw(server, &server->lock_status_layer, 0, server->lock_y, 1.0f);
+		/* with a passcode the lock lifts off its screen (pc_sheet_render),
+		 * not off Start */
+		if (pc_sheet_shown(server)) {
+			pc_sheet_render(server);
 		}
-		/* the clock block rises by LOCK_LIFT as the notification row comes in */
-		float lift = server->lock_lift < 0.0f ? 0.0f : server->lock_lift > 1.0f ? 1.0f : server->lock_lift;
-		/* turned, the status row is a strip down the left: the clock block
-		 * starts past it, as Start's tiles do */
-		float lock_dx = fabsf(bar_angle) >= 0.01f ? (float)STATUS_H : 0.0f;
-		float lock_dy = 0.0f;
-		if (lock_dx > 0.0f) {
-			/* and no nav bar under it (that is the right-hand strip): its
-			 * lowest line (the date, or the row of marks once raised)
-			 * ends level with the strip's bottom glyph, the signal bars
-			 * (turned in place, so as far up from the bottom as its
-			 * cell's middle less half its height). The owner: "get the
-			 * clock to the bottom, without whitespace, same level as the
-			 * network icon". At rest the date ends 86 points over the
-			 * bottom and the raised row NAV_H + 16 (LOCK_LIFT's note). */
-			float gap = 16.0f;
-			if (server->lock_st_cell[ST_SIGNAL].on) {
-				float cx = (server->lock_st_cell[ST_SIGNAL].x0 + server->lock_st_cell[ST_SIGNAL].x1) / 2;
-				gap = cx - (server->lock_st_cell[ST_SIGNAL].y1 - server->lock_st_cell[ST_SIGNAL].y0) / 2 + 1;
+		if (server->lock_y > 0.5f - view_h(server)) {
+			view_begin(server);	/* (laid out in the view: landscape on a turned panel) */
+			layer_draw(server, &server->lock_layer, 0, server->lock_y, 1.0f);
+			bool lock_bar_turned = fabsf(bar_angle) >= 0.01f;
+			if (server->lock_status_layer.tex && !lock_bar_turned) {
+				layer_draw(server, &server->lock_status_layer, 0, server->lock_y, 1.0f);
 			}
-			lock_dy = (86.0f - gap) * (1.0f - lift) + ((float)NAV_H + 16.0f - gap) * lift;
-		}
-		if (server->lock_clock_layer.tex && !server->pc_pad) {
-			layer_draw(server, &server->lock_clock_layer, lock_dx,
-				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift + lock_dy, 1.0f);
-		}
-		if (server->lock_note_layer.tex && lift > 0.0f && !server->pc_pad) {
-			layer_draw(server, &server->lock_note_layer, lock_dx,
-				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift) + lock_dy, lift);
-		}
-		if (!lock_bar_turned) {
-			plug_over(server, server->lock_y, true);
-		}
-		pc_render(server);
-		view_end(server);
-		if (lock_bar_turned && server->lock_status_layer.tex) {
-			/* turned: the lock's row stays on the screen's own top (the side
-			 * strip) as Start's does, its glyphs turned in place, and fades
-			 * as the lock goes up rather than sliding along the strip */
-			float vh = (float)view_h(server);
-			float a = vh > 0 ? 1.0f + server->lock_y / vh : 1.0f;
-			a = a < 0 ? 0 : a > 1 ? 1 : a;
-			status_cells_draw(server, true, bar_angle, a);
+			/* the clock block rises by LOCK_LIFT as the notification row comes in */
+			float lift = server->lock_lift < 0.0f ? 0.0f : server->lock_lift > 1.0f ? 1.0f : server->lock_lift;
+			/* turned, the status row is a strip down the left: the clock block
+			 * starts past it, as Start's tiles do */
+			float lock_dx = fabsf(bar_angle) >= 0.01f ? (float)STATUS_H : 0.0f;
+			float lock_dy = 0.0f;
+			if (lock_dx > 0.0f) {
+				/* and no nav bar under it (that is the right-hand strip): its
+				 * lowest line (the date, or the row of marks once raised)
+				 * ends level with the strip's bottom glyph, the signal bars
+				 * (turned in place, so as far up from the bottom as its
+				 * cell's middle less half its height). The owner: "get the
+				 * clock to the bottom, without whitespace, same level as the
+				 * network icon". At rest the date ends 86 points over the
+				 * bottom and the raised row NAV_H + 16 (LOCK_LIFT's note). */
+				float gap = 16.0f;
+				if (server->lock_st_cell[ST_SIGNAL].on) {
+					float cx = (server->lock_st_cell[ST_SIGNAL].x0 + server->lock_st_cell[ST_SIGNAL].x1) / 2;
+					gap = cx - (server->lock_st_cell[ST_SIGNAL].y1 - server->lock_st_cell[ST_SIGNAL].y0) / 2 + 1;
+				}
+				lock_dy = (86.0f - gap) * (1.0f - lift) + ((float)NAV_H + 16.0f - gap) * lift;
+			}
+			if (server->lock_clock_layer.tex) {
+				layer_draw(server, &server->lock_clock_layer, lock_dx,
+					server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift + lock_dy, 1.0f);
+			}
+			if (server->lock_note_layer.tex && lift > 0.0f) {
+				layer_draw(server, &server->lock_note_layer, lock_dx,
+					server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift) + lock_dy, lift);
+			}
+			if (!lock_bar_turned) {
+				plug_over(server, server->lock_y, true);
+			}
+			view_end(server);
+			if (lock_bar_turned && server->lock_status_layer.tex) {
+				/* turned: the lock's row stays on the screen's own top (the side
+				 * strip) as Start's does, its glyphs turned in place, and fades
+				 * as the lock goes up rather than sliding along the strip */
+				float vh = (float)view_h(server);
+				float a = vh > 0 ? 1.0f + server->lock_y / vh : 1.0f;
+				a = a < 0 ? 0 : a > 1 ? 1 : a;
+				status_cells_draw(server, true, bar_angle, a);
+			}
 		}
 	}
 	/* The call: its backdrop over the whole screen, the nav bar's strip
