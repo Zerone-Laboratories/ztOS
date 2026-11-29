@@ -5,6 +5,7 @@
 #   curl -fsSL https://ztos.online/desktop/install.sh | sh
 #   curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --upgrade
 #   curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --uninstall
+#   sh install.sh --tarball FILE   (a tarball made by package.sh; build.sh uses it)
 #
 # --upgrade also brings the whole system up to date (pacman -Syu). Without it
 # only the missing packages are installed, from the package lists the system
@@ -57,13 +58,17 @@ uninstall() {
 	exit 0
 }
 UPGRADE=${ZTMETRO_UPGRADE:-}
-for a in "$@"; do
-	case $a in
+TARBALL=""
+while [ $# -gt 0 ]; do
+	case $1 in
 	--uninstall) uninstall ;;
 	--upgrade) UPGRADE=1 ;;
-	*) die "unknown option $a (use --upgrade or --uninstall)" ;;
+	--tarball) [ $# -ge 2 ] || die "--tarball needs a file"; TARBALL=$2; shift ;;
+	*) die "unknown option $1 (use --upgrade, --uninstall or --tarball FILE)" ;;
 	esac
+	shift
 done
+[ -z "$TARBALL" ] || [ -f "$TARBALL" ] || die "no such tarball: $TARBALL"
 
 [ "$(uname -m)" = x86_64 ] || die "this release is for x86-64 machines (this one is $(uname -m))"
 [ -f /etc/arch-release ] && command -v pacman >/dev/null ||
@@ -102,9 +107,13 @@ fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-say "Downloading $NAME"
-curl -fL --progress-bar -o "$tmp/$NAME.tar.gz" "$URL"
-echo "$SHA256  $tmp/$NAME.tar.gz" | sha256sum -c --quiet - || die "the download's checksum is wrong; try again"
+if [ -n "$TARBALL" ]; then
+	cp "$TARBALL" "$tmp/$NAME.tar.gz"	# built on this machine (build.sh): no checksum to hold it to
+else
+	say "Downloading $NAME"
+	curl -fL --progress-bar -o "$tmp/$NAME.tar.gz" "$URL"
+	echo "$SHA256  $tmp/$NAME.tar.gz" | sha256sum -c --quiet - || die "the download's checksum is wrong; try again"
+fi
 
 say "Installing ztMETRO"
 [ -f "$SHARE/manifest" ] && while read -r f; do $SUDO rm -f "$f"; done < "$SHARE/manifest"
@@ -112,7 +121,7 @@ $SUDO tar -xzf "$tmp/$NAME.tar.gz" -C / --strip-components=1 --no-same-owner --n
 for p in ztmetro ztsettings ztapps; do
 	if ldd "/usr/local/bin/$p" | grep -q "not found"; then
 		ldd "/usr/local/bin/$p" | grep "not found" >&2
-		die "$p needs newer libraries than this system has (above); run this again with --upgrade, or update the system (sudo pacman -Syu) first"
+		die "$p needs newer libraries than this system has (above); run this again with --upgrade, or build it against this system's libraries instead: curl -fsSL https://ztos.online/desktop/build.sh | sh"
 	fi
 done
 

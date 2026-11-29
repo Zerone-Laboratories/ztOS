@@ -5,6 +5,7 @@ Users install it with one line, from https://ztos.online/#desktop:
 
 ```
 curl -fsSL https://ztos.online/desktop/install.sh | sh
+curl -fsSL https://ztos.online/desktop/build.sh | sh        # compiled here, nothing upgraded
 curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --uninstall
 ```
 
@@ -13,6 +14,7 @@ It installs only the missing packages, from the package lists the system already
 | File | What |
 |---|---|
 | `install.sh` | The installer, with `@TAG@`, `@COMMIT@` and `@SHA256@` left open. `docs/desktop/install.sh` is the filled copy that ztos.online serves. |
+| `build.sh` | The second one-liner (`docs/desktop/build.sh`, filled with the tag). It compiles the release tag against the machine's own libraries, so nothing is upgraded, then runs `install.sh --tarball`. |
 | `package.sh` | Packs the built programs into `ztmetro-desktop-alpha-x86_64.tar.gz` and its `.sha256`. |
 
 ## Making a release
