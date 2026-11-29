@@ -1318,6 +1318,7 @@ static void pc_status_refresh(struct zt_server *server);
 static void pc_pad_close(struct zt_server *server);
 static void pc_sheet_render(struct zt_server *server);
 static bool pc_sheet_shown(struct zt_server *server);
+static float pc_lock_stop(struct zt_server *server);
 static void pc_prepare(struct zt_server *server, bool again);
 static bool pc_test_on(struct zt_server *server);
 static void pc_test_end(struct zt_server *server, const char *why);
@@ -16398,9 +16399,10 @@ static void pc_pad_open(struct zt_server *server) {
 	pc_flash_hide(server, false);
 	pc_note_wait(server);
 	pc_prepare(server, false);
-	/* the lock goes on up and off, as an unlock's does; the panel riding
-	 * on its bottom edge stops at its place (pc_sheet_render) */
-	animate(server, &server->lock_y, (float)-server->height, 200, 0, false);
+	/* the lock goes on up until its bottom edge rests on the panel's top
+	 * (pc_lock_stop), the panel riding on that edge to its place; the
+	 * owner, 29 Nov: it stops at the keypad, not off the top */
+	animate(server, &server->lock_y, pc_lock_stop(server), 200, 0, false);
 	hap(server, HAP_TAP, HG_SLIDE);
 	draw_pc(server);
 	pc_status_refresh(server);	/* (a wait set meanwhile shows) */
@@ -16566,6 +16568,12 @@ static double pc_panel_y(struct zt_server *server) {
 	struct pc_geo g = pc_geo(server);
 	double edge = server->height + server->lock_y;
 	return edge > g.top ? edge : g.top;
+}
+
+/* where the lifted lock stops over its passcode screen: its bottom edge
+ * on the panel's top */
+static float pc_lock_stop(struct zt_server *server) {
+	return (float)(pc_geo(server).top - server->height);
 }
 
 /* which key (0..11), PC_EMERGENCY, or -1 (the blank key is none) */
@@ -17580,6 +17588,9 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 			/* it goes up with the finger, and no lower than where it sits
 			 * (in the view: upright on a phone, turned with the panel's turn) */
 			server->lock_y = y < p->y0 ? (float)(y - p->y0) : 0.0f;
+			/* with a passcode to ask for, no higher than the panel's top */
+			if (pc_needed(server) && !retro_on(server) && server->lock_y < pc_lock_stop(server))
+				server->lock_y = pc_lock_stop(server);
 			damage(server);
 		}
 		break;
