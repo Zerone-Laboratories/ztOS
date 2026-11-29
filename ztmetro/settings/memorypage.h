@@ -74,7 +74,7 @@ static void memp_load(void) {
 				!strcmp(name, "system") ? &memp.system : NULL;
 			if (r) *r = (struct memp_reserve){ true, a, b, c };
 		} else if (memp.n_apps < MEMP_APPS &&
-				sscanf(line, "app %*ld %47s %ld %ld %ld %lf %d %ld", name, &a, &b, &c, &e, &fg, &d) == 7) {
+				sscanf(line, "app %*d %47s %ld %ld %ld %lf %d %ld", name, &a, &b, &c, &e, &fg, &d) == 7) {
 			struct memp_app *p = &memp.apps[memp.n_apps++];
 			for (char *s = name; *s; s++) if (*s == '_') *s = ' ';
 			snprintf(p->name, sizeof(p->name), "%s", name);
