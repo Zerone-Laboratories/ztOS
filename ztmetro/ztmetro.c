@@ -287,6 +287,10 @@ static float g_turn_gap_ms = 170.0f, g_app_in_ms = 520.0f;
 #define BACK_GAP_MS	TURN_GAP_MS	/* black between an app leaving and Start returning: the launch's gap (was 150) */
 #define APP_IN_MS	((uint32_t)g_app_in_ms)	/* an app swinging in from behind */
 #define APP_OUT_MS	250	/* and out, backward: away from the viewer */
+#define LAUNCH_BEZIER_X1	0.2f
+#define LAUNCH_BEZIER_Y1	0.0f
+#define LAUNCH_BEZIER_X2	0.0f
+#define LAUNCH_BEZIER_Y2	1.0f
 #define OSK_MS		200
 #define LAUNCH_WAIT_MS	30000	/* allow cold starts and D-Bus activation to map a window */
 
@@ -404,6 +408,7 @@ struct zt_toplevel {
 	uint32_t awaiting_since;
 	int sent_h;		/* the height it was last asked to take */
 	int sent_w;		/* and the width (the view's content width: see "the view frame") */
+	float zoom_sent;	/* the zoom its fractional scale was set for (app_zoom_tell), 0 none yet */
 	int conf_orient;	/* the orientation that size was for */
 	uint32_t size_serial;	/* the configure that turned it */
 	bool rot_pending;	/* turned and not yet drawn at the new size: shown fitted (app_draw_fit) */
@@ -459,7 +464,12 @@ struct zt_touch_device {
 	struct zt_server *server;
 	struct wlr_touch *touch;
 	struct wl_listener down, up, motion, cancel, destroy;
+	/* this device's contacts carry ids from here up (TOUCH_ID_SPAN of them):
+	 * two touchscreens' slot 0 are two fingers, and a device that goes away
+	 * takes only its own contacts with it */
+	int32_t id_base;
 };
+#define TOUCH_ID_SPAN	1000
 
 /* A mouse (or an emulator's pointer) taken as a finger: the left button
  * touches, moving drags, letting go lifts. Where it is, in points. */
@@ -468,6 +478,7 @@ struct zt_pointer_device {
 	struct zt_server *server;
 	struct wlr_pointer *pointer;
 	struct wl_listener motion, motion_absolute, button, destroy;
+	struct wl_listener axis, frame;
 };
 
 /* A pen (a tablet's tool, e.g. the Wacom ISD-V4 on a Fujitsu Stylistic):
@@ -513,6 +524,7 @@ enum touch_role {
 	ROLE_RETRO,	/* on a ztRetrofit style's home (the DotMatrix launcher) */
 	ROLE_COVER,	/* on landscape Start's cover-flow (or its icon rail) */
 	ROLE_DIVIDER,	/* the split's divider, dragged */
+	ROLE_DESK_DIV,	/* Desktop Mode: a divider between columns, dragged or clicked */
 };
 
 struct touch_point {
@@ -588,6 +600,8 @@ struct frost_strip {
 };
 static uint32_t frost_frame;	/* counts the frames that drew Start or the list (frost_scan_begin) */
 
+#include "desk/desk-shared.h"
+
 struct zt_server {
 	struct wl_display *wl_display;
 	struct wl_event_loop *loop;
@@ -597,6 +611,9 @@ struct zt_server {
 	struct wlr_output_layout *output_layout;
 	struct zt_output *output;
 	float scale;
+	bool tablet_mode;	/* config `mode = tablet`: other apps drawn smaller (FOREIGN_ZOOM_TABLET) */
+	int waydroid_at_boot_cfg;	/* config `waydroid_at_boot`: 0 unset (on, but off in tablet mode), 1 on, 2 off */
+	float foreign_zoom;	/* config `foreign_zoom`: that size, overriding it (0.5..1) */
 	int panel_turn_cfg;	/* config `panel_turn`: 0, 90, 270, or -1 automatic */
 	float size_step;	/* Settings' display size: 0.875, 1 or 1.125 of the automatic scale */
 	/* what every colour drawn this frame is multiplied by: the software
@@ -690,14 +707,19 @@ struct zt_server {
 	struct zt_layer lf_icon;	/* the splash's icon, made at the tap */
 	float alpha_mul;		/* every quad's opacity times this (1 but under a launch flip) */
 	uint32_t lf_hold_ms;		/* the flip over and the app not yet drawn at its size: since */
+	bool ts_on;			/* an upright app from landscape: its splash through the screen's turn */
+	float ts_alpha;			/* that splash, 1 until the turn is over and the app has drawn */
+	uint32_t ts_color, ts_hold_ms;
+	bool lf_cold;			/* a cold start: the splash until the flip is over, whenever the window comes */
 	struct wl_event_source *lf_timer;	/* how long that is held at most (LAUNCH_HOLD_MS) */
 	struct zt_toplevel *cf_prepared;	/* the cover-flow's middle window, already asked for its landscape size */
 	int lf_src_kind, lf_src_index;	/* what launch_tile/launch_item tapped, for launch() */
 	float lf_src[4];
 	/* the status bar's glyphs, each turned about its own middle while the
 	 * screen is turned (see status_bar_draw): their boxes in the status layer */
-	struct { float x0, y0, x1, y1; bool on; } st_cell[6];
+	struct { float x0, y0, x1, y1; bool on; } st_cell[6], lock_st_cell[6];	/* (the lock's row: its own) */
 	bool st_recording;		/* status_row is drawing the status bar's own row */
+	bool st_lock_recording;		/* or the lock's, into lock_st_cell */
 	struct zt_layer status_clock2;	/* the clock as two lines (hours over minutes), for landscape */
 	char st_clock2_key[24];		/* what it shows, and in which ink */
 	/* landscape Start: how wide its content is, where its arrow is, and the
@@ -710,6 +732,7 @@ struct zt_server {
 	bool haptics_enabled;
 	int nav_center_icon;
 	int units;		/* Start: small tiles per row; twice the medium columns */
+	int units_cfg;		/* as the config has it (Desktop Mode adds DESK_UNITS_MORE: place_tiles) */
 
 	/* renderer */
 	EGLDisplay egl_display;
@@ -784,6 +807,7 @@ struct zt_server {
 	struct zt_layer wall_layer;
 	double wall_h;			/* points: the start photo's height */
 	cairo_surface_t *lock_wall;
+	cairo_surface_t *lock_wall_land;	/* the same photo covering the landscape view (made when wanted) */
 	bool locked;
 	bool call_over_lock;	/* only the phone call may cover the lock */
 	bool ringing;		/* ztphone: an incoming call is ringing ("ringing on|off") */
@@ -913,6 +937,8 @@ struct zt_server {
 	uint32_t pc_status_ms;		/* when that status came */
 	int pc_length;			/* the PIN's length: as many boxes */
 	char pc_typed[72];		/* wiped (explicit_bzero) after every send */
+	char pc_sent[72];		/* the one in check, for the keyring; wiped on the verdict */
+	bool keyring_tried;		/* the keyring was opened (or tried) since the shell started */
 	bool pc_pad, pc_checking, pc_note_err;
 	int pc_pressed;			/* the key lit, -1 none */
 	int pc_fd, pc_status_fd;	/* a verify / a status in flight, -1 none */
@@ -1058,6 +1084,12 @@ struct zt_server {
 	bool osk_app_resizes;
 	double pointer_x, pointer_y;	/* (see zt_pointer_device) */
 	bool pointer_down;
+	/* the mouse's circle (ptr_draw): shown once a mouse moves, gone at a
+	 * finger's touch or when that mouse is unplugged */
+	bool ptr_shown;
+	void *ptr_dev;			/* the pointer that moved last */
+	int ptr_buttons;		/* left 1, right 2, as held */
+	float ptr_size, ptr_alpha;	/* (animated) */
 	float start_t;			/* 0 Start in place, 1 swung away */
 	bool start_back;		/* Start is coming back (bottom rows first) */
 	float return_ms;		/* how long that takes this time, at full speed */
@@ -1227,6 +1259,35 @@ struct zt_server {
 
 	struct wl_listener new_output, new_input, new_xdg_toplevel, new_xdg_popup,
 		new_decoration, new_text_input, new_surface, request_set_selection;
+
+	/* ---- Desktop Mode (desk/) ---- */
+	bool desk_avail;		/* config mode = tablet|desktop: the toggle exists */
+	bool desk_mode;			/* on now (config desktop_mode = on|off) */
+	bool desk_mode_cfg_seen;	/* desktop_mode was in the config (else the mode's default) */
+	/* A: pointer, strip */
+	double ptr_vx, ptr_vy;		/* pointer in view points (phys_to_view of pointer_x/y) */
+	bool meta_down;			/* KEY_LEFTMETA/RIGHTMETA held */
+	bool meta_used;			/* a Meta chord happened: Meta's release is not Start */
+	int desk_strip_hover;		/* strip icon under the pointer, -1 */
+	double desk_strip_scroll;
+	/* B: tiling + desktops */
+	struct desk_ws desk_ws[DESK_MAX_WS];
+	int desk_n;			/* desktops that exist (>= 1; the last is always empty) */
+	int desk_cur;			/* the one shown */
+	float desk_y, desk_y_to;	/* slide position in desktops (animated toward desk_cur) */
+	int desk_div_hover;		/* divider under the pointer: column index left of it, -1 */
+	float desk_div_w[DESK_MAX_COLS];	/* each divider's drawn width (animated THIN..W) */
+	uint32_t desk_div_click_ms;	/* last divider click, for the double-click */
+	int desk_div_click_col;
+	struct zt_layer desk_div_layer;	/* B's baked bar, per theme */
+	int desk_div_theme;
+	/* C: status */
+	float desk_st_tilt[ST_CELLS_MAX];	/* each status cell's lean, degrees (animated) */
+	int desk_st_hover;		/* status cell under the pointer, -1 */
+	int desk_shade_entry;		/* enum desk_entry; DESK_ENTRY_NONE = quick actions */
+	struct zt_layer desk_info_layer;	/* the entry's data panel */
+	struct zt_layer desk_ws_layer;		/* the desktop switcher */
+	uint64_t desk_info_sig;
 };
 
 /* ztRetrofit (see "ztRetrofit: the shell's styles") */
@@ -1375,6 +1436,9 @@ static void lf_begin(struct zt_server *server, int kind, int index, float x, flo
 	uint32_t color, const char *icon, const char *label, struct zt_toplevel *live);
 static void lf_adopt(struct zt_server *server);
 static void lf_end(struct zt_server *server);
+static void ts_begin(struct zt_server *server, uint32_t color, const char *icon, const char *label);
+static void ts_step(struct zt_server *server);
+static void ts_draw(struct zt_server *server);
 static void cf_mode_update(struct zt_server *server, bool snap_it);
 static double rail_max(struct zt_server *server);
 static void cf_divider_bake(struct zt_server *server);
@@ -1488,11 +1552,11 @@ static int view_h(struct zt_server *server) {
 /* and pixels (the output's, turned) */
 static __attribute__((unused)) int view_pw(struct zt_server *server) {
 	struct wlr_output *o = server->output->wlr_output;
-	return server->orient % 180 ? o->height : o->width;
+	return server->orient % 180 ? OUT_H(o) : OUT_W(o);
 }
 static __attribute__((unused)) int view_ph(struct zt_server *server) {
 	struct wlr_output *o = server->output->wlr_output;
-	return server->orient % 180 ? o->width : o->height;
+	return server->orient % 180 ? OUT_W(o) : OUT_H(o);
 }
 /* where the bars are, in the view */
 static int inset_top(struct zt_server *server) {
@@ -1520,6 +1584,64 @@ static int area_w(struct zt_server *server) {
 static int area_h(struct zt_server *server) {
 	return view_h(server) - inset_top(server) - inset_bottom(server);
 }
+
+static bool desk_on(struct zt_server *server) {	/* Desktop Mode in effect */
+	return server->desk_avail && server->desk_mode && (server->orient % 180) != 0;
+}
+static bool desk_input_on(struct zt_server *server) {	/* wheel/Meta work: Tablet or Desktop */
+	return server->desk_avail;
+}
+static bool desk_chosen(struct zt_server *server) {	/* Desktop Mode switched on, whatever the orientation */
+	return server->desk_avail && server->desk_mode;
+}
+/* A (desk/desk-mode.c) */
+static void desk_mode_set(struct zt_server *server, bool on, bool keep);
+static bool desk_key(struct zt_server *server, uint32_t keycode, bool pressed);	/* true: consumed */
+static void desk_hover(struct zt_server *server);	/* pointer moved: calls the two below */
+static bool desk_strip_draw(struct zt_server *server, float angle);	/* true: drew instead of nav */
+static bool desk_strip_touch(struct zt_server *server, int index_px, double px);	/* strip press */
+static void desk_tunnel(float m[16], float vx, float vy);	/* the icons' tunnel perspective */
+/* B (desk/desk-tiling.c) */
+static int  desk_count(struct zt_server *server);
+static int  desk_current(struct zt_server *server);
+static void desk_switch(struct zt_server *server, int index);	/* animated slide */
+static float desk_slide(struct zt_server *server);		/* desk_y, for C's indicator */
+static void desk_focus_move(struct zt_server *server, int dx);	/* Meta+Left/Right */
+static void desk_ws_move(struct zt_server *server, int dy);	/* Meta+Up/Down */
+static double desk_start_x(struct zt_server *server);
+static double desk_start_w(struct zt_server *server);
+static struct wlr_surface *desk_surface_at(struct zt_server *server, double x, double y,
+	double *sx, double *sy, struct zt_toplevel **out);
+static bool desk_touch_begin(struct zt_server *server, struct touch_point *p, double x, double y, uint32_t time);
+static bool desk_touch_update(struct zt_server *server, struct touch_point *p, double x, double y, uint32_t time);
+static bool desk_touch_end(struct zt_server *server, struct touch_point *p, uint32_t time);
+static void desk_tiling_hover(struct zt_server *server, double vx, double vy);
+static void desk_tiling_show(struct zt_server *server, struct zt_toplevel *t);	/* placed as a column */
+static void desk_tiling_forget(struct zt_server *server, struct zt_toplevel *t);
+static bool desk_configure(struct zt_server *server, struct zt_toplevel *t);	/* true: sized here */
+static bool desk_columns_draw(struct zt_server *server);	/* true: drew the apps */
+static bool desk_lf_box(struct zt_server *server, struct zt_toplevel *t, float r[4]);	/* the flip's landing */
+static double desk_fit(struct zt_server *server, struct zt_toplevel *t, double colw, double *dx);
+static void desk_frame_shift(struct zt_server *server, float view_dy);	/* translate the view frame */
+static void desk_alttab_draw(struct zt_server *server);	/* Alt+Tab's cover-flow (desk-tiling-draw.c) */
+static bool desk_alttab_hides(struct zt_server *server, struct zt_toplevel *t);	/* its card is flying */
+static bool desk_alttab_key(struct zt_server *server, uint32_t keycode, bool pressed);	/* true: taken */
+static bool g_at_alt, g_at_shift;	/* Alt and Shift held (Alt+Tab, desk-tiling-draw.c) */
+static bool g_at_open;	/* Alt+Tab's cover-flow up */
+static float g_at_t;	/* 0 tiled .. 1 on it (animated linear, eased by the launch's curve) */
+static bool desk_ctl_tiling(struct zt_server *server, const char *line);
+static bool desk_close_click(struct zt_server *server, double x, double y);	/* pointer on a close mark */
+/* C (desk/desk-status.c) */
+static void desk_status_hover(struct zt_server *server, double gx, double gy);	/* glass coordinates */
+static void desk_st_tunnel_at(struct zt_server *server, float m[16], float gx, float gy);	/* a status icon's tunnel */
+static bool desk_status_touch(struct zt_server *server, double gx, double gy);	/* true: consumed */
+static bool desk_status_cell_draw(struct zt_server *server, struct zt_layer *l, int k,
+	float x0, float y0, float x1, float y1, float cx, float cy, float angle, float alpha);
+static void desk_switcher_draw(struct zt_server *server, float angle);
+static bool desk_switcher_hit(struct zt_server *server, double gx, double gy);	/* over the switcher */
+static bool desk_shade_info_draw(struct zt_server *server);	/* true: drew instead of tiles */
+static void desk_shade_info_bake(struct zt_server *server);
+static bool desk_ctl_status(struct zt_server *server, const char *line);	/* C's ctl lines */
 
 /* Landscape Start beside the apps' cover-flow (see "cover-flow"): the
  * cover-flow is what the apps' area has beyond one portrait screen's width,
@@ -1563,9 +1685,11 @@ static double cf_width(struct zt_server *server) {
 	return server->cf_w > 1 ? server->cf_w : 1;
 }
 static double land_start_x(struct zt_server *server) {
+	if (desk_on(server)) return desk_start_x(server);
 	return area_x(server) + (cf_width(server) + CF_DIVIDER_W) * server->split_t;
 }
 static double land_start_w(struct zt_server *server) {
+	if (desk_on(server)) return desk_start_w(server);
 	return area_w(server) - (cf_width(server) + CF_DIVIDER_W) * server->split_t;
 }
 /* landscape Start's block pitch: a portrait screen of tiles less its side
@@ -1651,10 +1775,10 @@ static __attribute__((unused)) void scissor_view(struct zt_server *server, int x
 	struct wlr_output *o = server->output->wlr_output;
 	switch (server->orient) {
 	case 90:	/* view x runs down the glass, view y from its right edge */
-		glScissor(o->width - (y + h), x, h, w);
+		glScissor(OUT_W(o) - (y + h), x, h, w);
 		break;
 	case 270:	/* view x runs up the glass, view y from its left edge */
-		glScissor(y, o->height - (x + w), h, w);
+		glScissor(y, OUT_H(o) - (x + w), h, w);
 		break;
 	default:
 		glScissor(x, y, w, h);
@@ -3339,7 +3463,7 @@ static uint32_t shell_fg_color(struct zt_server *server) {
 static GLuint shell_bg_tex(struct zt_server *server) {
 	return shell_light(server) ? server->white_tex : server->black_tex;
 }
-static GLuint shell_fg_tex(struct zt_server *server) {
+static __attribute__((unused)) GLuint shell_fg_tex(struct zt_server *server) {
 	return shell_light(server) ? server->black_tex : server->white_tex;
 }
 
@@ -4016,6 +4140,21 @@ static void hap(struct zt_server *server, enum hap_kind kind, enum hap_group gro
 		if (now_ms() - server->haptic_scan_ms < 3000) {
 			return;
 		}
+		/* Looked for again only when /dev/input has changed: each look
+		 * opens every input device, 130 ms on the tablet (which has no
+		 * rumble), and a tap more than 3 s after the last stalled its
+		 * frame by that much (a column's close mark: the owner,
+		 * 2026-11-28, "close animation is a bit jagged") */
+		static struct timespec seen;
+		struct stat st;
+		if (stat("/dev/input", &st) == 0 && st.st_mtim.tv_sec == seen.tv_sec &&
+				st.st_mtim.tv_nsec == seen.tv_nsec) {
+			server->haptic_scan_ms = now_ms();
+			return;
+		}
+		if (stat("/dev/input", &st) == 0) {
+			seen = st.st_mtim;
+		}
 		haptics_init(server);
 		if (server->haptic_fd < 0) {
 			return;
@@ -4616,10 +4755,12 @@ static void backlight_manual(void) {
 	pipe_tell("/run/ztoscsf-sensord.ctl", "auto off\n");
 }
 
+static void ds_load(void);
 static void load_config(struct zt_server *server) {
 	char path[512];
 	const char *home = getenv("HOME");
 	snprintf(path, sizeof(path), "%s/.config/ztmetro/config", home ? home : "");
+	ds_load();	/* the touch dead spots: a file of their own, the touch map writes it */
 	server->accent = 0x0050ef;	/* cobalt */
 	/* the Lumia Cyan photos, until a choice is saved (an empty one is "none") */
 	snprintf(server->start_wall_path, sizeof(server->start_wall_path),
@@ -4634,7 +4775,7 @@ static void load_config(struct zt_server *server) {
 	server->scale = 0.0f;	/* automatic: from the panel's width (server_new_output) */
 	server->size_step = 1.0f;
 	server->panel_turn_cfg = -1;
-	server->units = 6;		/* three medium tiles across */
+	server->units = server->units_cfg = 6;		/* three medium tiles across */
 	server->shade_scale = 0.95f;
 	server->shade_dim = 0.6f;
 	server->recede = 1.0f;
@@ -4725,6 +4866,31 @@ static void load_config(struct zt_server *server) {
 			quick_parse(server, value);
 		} else if (strcmp(key, "scale") == 0) {
 			server->scale = strcmp(value, "auto") == 0 ? 0.0f : strtof(value, NULL);
+		} else if (strcmp(key, "mode") == 0) {
+			/* `mode = tablet` (a device layer's, on a tablet port): apps not
+			 * ztOS's own are given more room and drawn smaller, as on a
+			 * phone's scale they are too zoomed in on a tablet's glass */
+			server->tablet_mode = strcmp(value, "tablet") == 0 || strcmp(value, "desktop") == 0;
+			/* Desktop Mode (desk/): there to switch on with tablet or
+			 * desktop; desktop starts in it */
+			server->desk_avail = server->tablet_mode;
+			if (!server->desk_mode_cfg_seen) {
+				server->desk_mode = strcmp(value, "desktop") == 0;
+			}
+		} else if (strcmp(key, "desktop_mode") == 0) {
+			server->desk_mode = strcmp(value, "on") == 0 || strcmp(value, "true") == 0;
+			server->desk_mode_cfg_seen = true;
+		} else if (strcmp(key, "waydroid_at_boot") == 0) {
+			/* Android started after the lock screen (on), or only when an
+			 * Android app is opened (off: the tablet's default, its 3.8 GB
+			 * ran out with Android idle in the background; the owner,
+			 * 2026-11-28, "disable waydroid by default only start if a
+			 * waydroid app booted") */
+			server->waydroid_at_boot_cfg = strcmp(value, "on") == 0 || strcmp(value, "true") == 0 ||
+				strcmp(value, "1") == 0 ? 1 : 2;
+		} else if (strcmp(key, "foreign_zoom") == 0) {
+			float z = strtof(value, NULL);
+			server->foreign_zoom = z >= 0.5f && z <= 1.0f ? z : 0.0f;
 		} else if (strcmp(key, "panel_turn") == 0) {
 			/* a landscape panel laid on its side: auto, 0, 90 or 270 */
 			int t = atoi(value);
@@ -4737,6 +4903,7 @@ static void load_config(struct zt_server *server) {
 			/* medium tiles across: 2, 3 or 4 */
 			int columns = atoi(value);
 			server->units = columns < 2 ? 4 : columns > 4 ? 8 : columns * 2;
+			server->units_cfg = server->units;
 		} else if (strcmp(key, "brightness") == 0) {
 			server->shade_brightness = atoi(value);
 		} else if (strcmp(key, "timeout") == 0) {
@@ -5074,6 +5241,12 @@ static int place_tiles_free(struct zt_server *server, bool *taken, double unit, 
 /* First-fit packing into a grid `units` small tiles wide, the way Start flows.
  * The gutter is 2 % of the width and the side margins twice that. */
 static void place_tiles(struct zt_server *server) {
+	/* Desktop Mode: smaller tiles, more of them across */
+	server->units = server->units_cfg;
+	if (desk_on(server)) {
+		server->units = server->units_cfg + DESK_UNITS_MORE > MAX_UNITS ? MAX_UNITS :
+			server->units_cfg + DESK_UNITS_MORE;
+	}
 	double gutter = round(server->width * 0.02);
 	double margin = 2 * gutter;
 	double unit = (server->width - 2 * margin - (server->units - 1) * gutter) / server->units;
@@ -5446,6 +5619,10 @@ static void walls_load(struct zt_server *server) {
 	if (server->lock_wall) {
 		cairo_surface_destroy(server->lock_wall);
 		server->lock_wall = NULL;
+	}
+	if (server->lock_wall_land) {
+		cairo_surface_destroy(server->lock_wall_land);
+		server->lock_wall_land = NULL;
 	}
 	if (server->lock_wall_path[0]) {
 		server->lock_wall = image_cover(server->lock_wall_path,
@@ -7062,6 +7239,13 @@ static double scroll_max(struct zt_server *server, bool list) {
 	if (!list && start_land(server)) {
 		/* landscape Start scrolls across */
 		double max = server->start_w - land_start_w(server);
+		if (desk_on(server)) {
+			/* Desktop Mode: as far as its tiles reach past its own
+			 * column, at whatever width the divider gives it (start_w
+			 * is never less than the whole area: half as wide, it
+			 * scrolled by the other half with nothing there) */
+			max = server->arrow_x + ROUND + 24 - land_start_w(server);
+		}
 		return max > 0 ? max : 0;
 	}
 	double max = (list ? server->list_h : server->start_h) - visible;
@@ -7708,15 +7892,17 @@ static bool on_charger(void) {
  * screen is turned (status_bar_draw): their boxes in the status layer,
  * noted as draw_status draws its row (st_recording). */
 enum { ST_SIGNAL, ST_TECH, ST_WIFI, ST_BT, ST_BATTERY, ST_CLOCK, ST_CELLS };
+_Static_assert(ST_CELLS == ST_CELLS_MAX, "");
 static void st_cell_put(struct zt_server *server, int k, double x0, double y0, double x1, double y1) {
-	if (!server->st_recording) {
+	if (!server->st_recording && !server->st_lock_recording) {
 		return;
 	}
-	server->st_cell[k].x0 = (float)(x0 - 1);	/* a point round it, for the edges' smoothing */
-	server->st_cell[k].y0 = (float)(y0 - 1);
-	server->st_cell[k].x1 = (float)(x1 + 1);
-	server->st_cell[k].y1 = (float)(y1 + 1);
-	server->st_cell[k].on = true;
+	__typeof__(server->st_cell[0]) *c = server->st_lock_recording ? &server->lock_st_cell[k] : &server->st_cell[k];
+	c->x0 = (float)(x0 - 1);	/* a point round it, for the edges' smoothing */
+	c->y0 = (float)(y0 - 1);
+	c->x1 = (float)(x1 + 1);
+	c->y1 = (float)(y1 + 1);
+	c->on = true;
 }
 
 static bool call_backdrop_on(struct zt_server *server);
@@ -8483,15 +8669,16 @@ static void retro_paint_lock(struct zt_server *server, cairo_t *cr) {
  * nav bar's height and a little over: the row ends 43 points under the date
  * at rest, and NAV_H + 16 is the room wanted below it. */
 #define LOCK_LIFT (NAV_H + 16 - 43)
-#define LOCK_CLOCK_Y(server) ((double)(server)->height - 280)	/* the clock layer's top */
+#define LOCK_CLOCK_Y(server) ((double)view_h(server) - 280)	/* the clock layer's top */
 #define LOCK_CLOCK_H 220.0
-#define LOCK_NOTE_Y(server) ((double)(server)->height - 100)	/* the row layer's top */
+#define LOCK_NOTE_Y(server) ((double)view_h(server) - 100)	/* the row layer's top */
 #define LOCK_NOTE_H 80.0
 
 static void draw_lock_clock(struct zt_server *server) {
 	double y0 = LOCK_CLOCK_Y(server);
 	cairo_t *cr;
-	struct zt_buffer *buffer = zt_buffer_create(server, server->width, LOCK_CLOCK_H, &cr);
+	double H = view_h(server);	/* (the lock is laid out in the view: landscape on a turned panel) */
+	struct zt_buffer *buffer = zt_buffer_create(server, view_w(server), LOCK_CLOCK_H, &cr);
 	cairo_translate(cr, 0, -y0);	/* drawn in screen coordinates, at rest (low) */
 	time_t now = time(NULL);
 	struct tm tm;
@@ -8499,12 +8686,12 @@ static void draw_lock_clock(struct zt_server *server) {
 	char line[64];
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	strftime(line, sizeof(line), "%H:%M", &tm);
-	draw_text(cr, line, FONT_LIGHT, 92, 16, server->height - 268, 0, 0, false);
+	draw_text(cr, line, FONT_LIGHT, 92, 16, H - 268, 0, 0, false);
 	strftime(line, sizeof(line), "%A", &tm);
-	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, server->height - 156, 0, 0, false);
+	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, H - 156, 0, 0, false);
 	strftime(line, sizeof(line), "%B %-d", &tm);
-	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, server->height - 120, 0, 0, false);
-	zt_buffer_show(server, &server->lock_clock_layer, buffer, cr, server->width, LOCK_CLOCK_H);
+	draw_text(cr, line, FONT_SEMILIGHT, 30, 20, H - 120, 0, 0, false);
+	zt_buffer_show(server, &server->lock_clock_layer, buffer, cr, view_w(server), LOCK_CLOCK_H);
 }
 
 /* The row of each app's glyph (or initial) with its count, as Windows Phone's,
@@ -8519,10 +8706,10 @@ static void draw_lock_notes(struct zt_server *server) {
 	}
 	double y0 = LOCK_NOTE_Y(server);
 	cairo_t *cr;
-	struct zt_buffer *buffer = zt_buffer_create(server, server->width, LOCK_NOTE_H, &cr);
+	struct zt_buffer *buffer = zt_buffer_create(server, view_w(server), LOCK_NOTE_H, &cr);
 	cairo_translate(cr, 0, -y0);
 	char line[64];
-	double x = 22, cy = server->height - 120 - LOCK_LIFT + 30 + 34;
+	double x = 22, cy = view_h(server) - 120 - LOCK_LIFT + 30 + 34;
 	for (int i = 0; i < n; i++) {
 		const char *key = note_key(server, names[i], note_who(server, names[i]));
 		const char *glyph = note_glyph(names[i]);
@@ -8546,7 +8733,7 @@ static void draw_lock_notes(struct zt_server *server) {
 		draw_text(cr, line, FONT_SEMILIGHT, 22, x + 32, cy - 15, 0, 0, false);
 		x += 32 + text_width(line, FONT_SEMILIGHT, 22) + 22;
 	}
-	zt_buffer_show(server, &server->lock_note_layer, buffer, cr, server->width, LOCK_NOTE_H);
+	zt_buffer_show(server, &server->lock_note_layer, buffer, cr, view_w(server), LOCK_NOTE_H);
 }
 
 /* Raise the clock block (and show the row) while any notification waits, and
@@ -8582,8 +8769,16 @@ static void lock_notes_changed(struct zt_server *server) {
 /* the Metro lock's status row, in the ink the wallpaper chose */
 static void draw_lock_status(struct zt_server *server) {
 	cairo_t *cr;
+	/* along the screen's own top, as Start's: on a turned panel that is the
+	 * side strip, each glyph group turned in place (lock_status_draw), the
+	 * owner: "the status bar icons should rotate inplace like in homescreen" */
 	struct zt_buffer *buffer = zt_buffer_create(server, server->width, STATUS_H, &cr);
+	for (int k = 0; k < ST_CELLS; k++) {
+		server->lock_st_cell[k].on = false;
+	}
+	server->st_lock_recording = true;
 	status_row(server, cr, false, false, false, server->lock_status_ink);
+	server->st_lock_recording = false;
 	zt_buffer_show(server, &server->lock_status_layer, buffer, cr, server->width, STATUS_H);
 }
 
@@ -8598,7 +8793,8 @@ static void lock_status_redraw(struct zt_server *server) {
 
 static void draw_lock(struct zt_server *server) {
 	cairo_t *cr;
-	struct zt_buffer *buffer = zt_buffer_create(server, server->width, server->height, &cr);
+	struct zt_buffer *buffer = retro_on(server) ? zt_buffer_create(server, server->width, server->height, &cr) :
+		zt_buffer_create(server, view_w(server), view_h(server), &cr);
 	if (retro_on(server)) {
 		cairo_set_source_rgb(cr, 0, 0, 0);
 		cairo_paint(cr);
@@ -8606,23 +8802,41 @@ static void draw_lock(struct zt_server *server) {
 		zt_buffer_show(server, &server->lock_layer, buffer, cr, server->width, server->height);
 		return;
 	}
+	/* Laid out in the view: upright as ever on a phone (the lock keeps it
+	 * upright there), landscape on a turned panel (a tablet), whose lock
+	 * follows the turn as Start does. The DotMatrix lock is upright only. */
+	double W = view_w(server), H = view_h(server);
 	double r = ((server->accent >> 16) & 0xff) / 255.0, g = ((server->accent >> 8) & 0xff) / 255.0,
 		b = (server->accent & 0xff) / 255.0;
-	cairo_pattern_t *fade = cairo_pattern_create_linear(0, 0, 0, server->height);
+	cairo_pattern_t *fade = cairo_pattern_create_linear(0, 0, 0, H);
 	cairo_pattern_add_color_stop_rgb(fade, 0.0, 0, 0, 0);
 	cairo_pattern_add_color_stop_rgb(fade, 0.25, 0, 0, 0);
 	cairo_pattern_add_color_stop_rgb(fade, 1.0, r * 0.5, g * 0.5, b * 0.5);
 	cairo_set_source(cr, fade);
 	cairo_paint(cr);
 	cairo_pattern_destroy(fade);
-	if (server->lock_wall) {
+	cairo_surface_t *wall = server->lock_wall;
+	if (wall && W != server->width) {
+		/* landscape: the photo cropped to cover the view, never stretched */
+		int pw = (int)ceil(W * server->scale), ph = (int)ceil(H * server->scale);
+		if (server->lock_wall_land && (cairo_image_surface_get_width(server->lock_wall_land) != pw ||
+				cairo_image_surface_get_height(server->lock_wall_land) != ph)) {
+			cairo_surface_destroy(server->lock_wall_land);
+			server->lock_wall_land = NULL;
+		}
+		if (!server->lock_wall_land && server->lock_wall_path[0]) {
+			server->lock_wall_land = image_cover(server->lock_wall_path, pw, ph);
+		}
+		wall = server->lock_wall_land;
+	}
+	if (wall) {
 		/* the photo, and a shade rising from the bottom for the clock */
 		cairo_save(cr);
 		cairo_scale(cr, 1.0 / server->scale, 1.0 / server->scale);
-		cairo_set_source_surface(cr, server->lock_wall, 0, 0);
+		cairo_set_source_surface(cr, wall, 0, 0);
 		cairo_paint(cr);
 		cairo_restore(cr);
-		cairo_pattern_t *shade = cairo_pattern_create_linear(0, 0, 0, server->height);
+		cairo_pattern_t *shade = cairo_pattern_create_linear(0, 0, 0, H);
 		cairo_pattern_add_color_stop_rgba(shade, 0.0, 0, 0, 0, 0.25);
 		cairo_pattern_add_color_stop_rgba(shade, 0.15, 0, 0, 0, 0.0);
 		cairo_pattern_add_color_stop_rgba(shade, 0.55, 0, 0, 0, 0.0);
@@ -8633,7 +8847,7 @@ static void draw_lock(struct zt_server *server) {
 	}
 	/* over the wallpaper/accent: white by default, or the ink the wallpaper's
 	 * brightness chose (lock_status_ink; -1 until computed falls back to white) */
-	zt_buffer_show(server, &server->lock_layer, buffer, cr, server->width, server->height);
+	zt_buffer_show(server, &server->lock_layer, buffer, cr, W, H);
 	/* the status row is a layer of its own over the photo: a signal bar
 	 * stepping or an icon coming in redraws that strip, not the whole
 	 * screen (a full lock redraw every 320 ms stuttered the boot drop) */
@@ -8851,7 +9065,7 @@ static double shade_links_y(struct zt_server *server) {
 /* What is at (x, y) of the panel: 0..7 a quick action, 8 CLEAR ALL,
  * 9 ALL SETTINGS, 10 the bar along the bottom, 20.. a notification, -1 nothing. */
 static int shade_hit(struct zt_server *server, double x, double y) {
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 8 && server->desk_shade_entry < 0; i++) {	/* desk: no actions under an entry's data */
 		double tx, ty, tw, th;
 		shade_tile_rect(server, i, &tx, &ty, &tw, &th);
 		if (x >= tx && x < tx + tw && y >= ty && y < ty + th) {
@@ -8859,7 +9073,7 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 		}
 	}
 	double links = shade_links_y(server);
-	if (y >= links - 8 && y < links + 26) {
+	if (server->desk_shade_entry < 0 && y >= links - 8 && y < links + 26) {
 		return x < server->width / 2.0 ? 8 : 9;
 	}
 	if (server->orient == 0 && y >= SHADE_MAX_H - SHADE_HANDLE - 14) {
@@ -8867,7 +9081,7 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 	}
 	/* a notification: only where the list shows through, and where it has
 	 * been scrolled to */
-	if (y >= server->note_top && y < server->note_top + server->note_view) {
+	if (server->desk_shade_entry < 0 && y >= server->note_top && y < server->note_top + server->note_view) {
 		double at = y - server->note_top + server->note_scroll;
 		for (int k = 0; k < server->n_notes; k++) {
 			double from = server->note_ty[k] + (server->note_head[k] ? NOTE_HEAD_H : 0) - 4;
@@ -8904,6 +9118,11 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
 		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
+	bool desk_q = server->desk_avail && q == Q_FLASHLIGHT;	/* the flashlight's place: Desktop Mode */
+	if (desk_q) {
+		missing = false;
+		on = server->desk_mode;
+	}
 	/* on: the accent colour; off: a dark grey block (in light a light grey
 	 * one, with the theme's ink on it; on the accent the ink stays white) */
 	if (on) {
@@ -8937,11 +9156,16 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 			cairo_line_to(cr, x + d, 8 + 11);
 			cairo_stroke(cr);
 		}
+	} else if (desk_q) {
+		draw_text(cr, server->desk_mode ? DESK_GLYPH_TABLET : DESK_GLYPH_DESKTOP, DESK_GLYPH_FONT,
+			17, 8, 8, 24, 24, false);
 	} else {
 		draw_icon(cr, QUICK[q].icon, 8 + 9, 8 + 9, 18);
 	}
 	char label[32];
-	if (q == Q_BRIGHTNESS) {
+	if (desk_q) {
+		snprintf(label, sizeof(label), "%s", server->desk_mode ? "TABLET MODE" : "DESKTOP MODE");
+	} else if (q == Q_BRIGHTNESS) {
 		snprintf(label, sizeof(label), "BRIGHTNESS %d%%", server->shade_brightness);
 	} else {
 		snprintf(label, sizeof(label), "%s", QUICK[q].label);
@@ -9106,6 +9330,9 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
 		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
 	uint64_t s = (uint64_t)q;
+	if (q == Q_FLASHLIGHT && server->desk_avail) {
+		s = s * 31 + 2 + (uint64_t)server->desk_mode;	/* Desktop Mode's tile */
+	}
 	s = s * 31 + (uint64_t)missing;
 	s = s * 31 + (uint64_t)on;
 	s = s * 31 + (uint64_t)(q == Q_BRIGHTNESS ? server->shade_brightness : 0);
@@ -9119,6 +9346,7 @@ static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double
 }
 
 static void draw_shade_tiles(struct zt_server *server) {
+	if (server->desk_shade_entry >= 0) { desk_shade_info_bake(server); return; }	/* desk: an entry's data instead */
 	for (int i = 0; i < 8 && !g_dump_dir; i++) {
 		double x, y, w, h;
 		shade_tile_rect(server, i, &x, &y, &w, &h);
@@ -9145,6 +9373,7 @@ static uint64_t shade_panel_sig_gen(struct zt_server *server, uint64_t gen) {
 	s = s * 31 + (uint64_t)shell_light(server);
 	s = s * 31 + (uint64_t)server->orient;
 	s = s * 31 + (uint64_t)server->width * 7 + (uint64_t)server->height;
+	s = s * 31 + (uint64_t)(server->desk_shade_entry + 1) + server->desk_info_sig;	/* desk */
 	return s | 1;
 }
 static uint64_t shade_panel_sig(struct zt_server *server) {
@@ -9260,12 +9489,15 @@ static void draw_shade(struct zt_server *server) {
 	}
 
 	double links = shade_links_y(server);
+	bool desk_entry = server->desk_shade_entry >= 0;	/* desk: an entry's data, nothing else under it */
 	set_rgb(cr, shell_fg_color(server));
+	if (!desk_entry) {
 	draw_icon(cr, "close", 14 + 5, links + 7, 10);
 	draw_text(cr, "CLEAR ALL", FONT_SEMIBOLD, 10, 14 + 18, links, 0, 0, false);
 	double settings_w = text_width("ALL SETTINGS", FONT_SEMIBOLD, 10);
 	draw_text(cr, "ALL SETTINGS", FONT_SEMIBOLD, 10, server->width - 14 - settings_w, links, 0, 0, false);
 	draw_icon(cr, "gear", server->width - 14 - settings_w - 12, links + 7, 12);
+	}
 
 	/* What has been reported (`notify` on the control pipe), as the phone's
 	 * action centre lists it: under each app's name the notifications from
@@ -9273,7 +9505,7 @@ static void draw_shade(struct zt_server *server) {
 	 * text under it. A tap opens one to all of its text, and shuts it. The
 	 * list scrolls: each is a texture of its own (notes_build), moved by the
 	 * GPU. Only a render to files draws them here. */
-	if (server->n_notes == 0) {
+	if (server->n_notes == 0 && !desk_entry) {
 		set_rgb(cr, shell_fg_color(server));
 		draw_text(cr, "No notifications", FONT_LIGHT, 21, 14, links + 44, 0, 0, false);
 	}
@@ -9317,6 +9549,7 @@ static void draw_shade(struct zt_server *server) {
 }
 
 static void shade_set_open(struct zt_server *server, bool open) {
+	if (!open) server->desk_shade_entry = DESK_ENTRY_NONE;	/* desk: the quick actions next time */
 	animate(server, &server->shade_h, open ? (float)SHADE_MAX_H : 0.0f, SHADE_MS, 0, false);
 	server->shade_open = open;
 }
@@ -10430,6 +10663,45 @@ static void osk_lift(struct zt_server *server) {
 
 /* Some apps will not go as narrow as the screen (a browser stops at 450
  * points or so). Such a window is shown smaller, so that all of it is there. */
+/* How much smaller an app not ztOS's own is drawn in tablet mode: it is
+ * told a room 1/zoom as big and drawn shrunk to fit it (app_fit), at a
+ * fractional scale as much lower so its pixels stay one to one. ztOS's own
+ * apps (zt*, zrn*) are laid out for the shell's points already, and
+ * Waydroid/ATL have their own density. */
+#define FOREIGN_ZOOM_TABLET 0.75
+static double app_zoom(struct zt_server *server, struct zt_toplevel *toplevel) {
+	if (!server->tablet_mode) {
+		return 1.0;
+	}
+	const char *id = toplevel->xdg_toplevel->app_id;
+	if (toplevel->android_runtime || (id && (!strncmp(id, "waydroid.", 9) || !strcmp(id, "Waydroid")))) {
+		return 1.0;
+	}
+	/* Desktop Mode: every app (ztOS's own too) drawn smaller, with more room */
+	double desk = desk_on(server) ? DESK_APP_ZOOM : 1.0;
+	if (id && (!strncmp(id, "zt", 2) || !strncmp(id, "zrn", 3))) {
+		return desk;
+	}
+	double z = server->foreign_zoom > 0.0f ? server->foreign_zoom : FOREIGN_ZOOM_TABLET;
+	return z < desk ? z : desk;
+}
+
+/* Tell a window the scale it is drawn at, its pixels one to one on the
+ * glass at that zoom, when that has changed (Desktop Mode on or off). */
+static void app_zoom_tell(struct zt_server *server, struct zt_toplevel *toplevel, double zoom) {
+	if (toplevel->zoom_sent == (float)zoom || !toplevel->xdg_toplevel->base->surface) {
+		return;
+	}
+	if (toplevel->zoom_sent == 0.0f && zoom >= 1.0) {
+		toplevel->zoom_sent = 1.0f;	/* (never told: the output's own scale already) */
+		return;
+	}
+	toplevel->zoom_sent = (float)zoom;
+	wlr_fractional_scale_v1_notify_scale(toplevel->xdg_toplevel->base->surface, server->scale * zoom);
+	wlr_surface_set_preferred_buffer_scale(toplevel->xdg_toplevel->base->surface,
+		(int32_t)ceilf(server->scale * (float)zoom));
+}
+
 static double app_fit(struct zt_server *server, struct zt_toplevel *toplevel) {
 	int w = toplevel->xdg_toplevel->base->geometry.width;
 	return w > area_w(server) ? (double)area_w(server) / w : 1.0;
@@ -10440,10 +10712,14 @@ static double app_fit(struct zt_server *server, struct zt_toplevel *toplevel) {
 /* The orientation a window is laid out for: the screen's, unless it is
  * upright only (app_turns). */
 static int app_orient(struct zt_server *server, struct zt_toplevel *toplevel) {
+	if (desk_chosen(server)) {
+		return server->orient;	/* Desktop Mode: every app in the desktop's orientation */
+	}
 	return server->orient != 0 && !app_turns(toplevel) ? 0 : server->orient;
 }
 
 static void app_configure(struct zt_server *server, struct zt_toplevel *toplevel) {
+	if (desk_on(server) && desk_configure(server, toplevel)) return;
 	int o = app_orient(server, toplevel);
 	if (toplevel != server->shown && o != toplevel->conf_orient && toplevel->sent_w > 0) {
 		/* a window not in front keeps the orientation it was laid out
@@ -10460,6 +10736,10 @@ static void app_configure(struct zt_server *server, struct zt_toplevel *toplevel
 		room = server->height - STATUS_H - NAV_H;
 		w = server->width;
 	}
+	double zoom = app_zoom(server, toplevel);
+	app_zoom_tell(server, toplevel, zoom);
+	w = (int)lround(w / zoom);
+	room /= zoom;
 	int gw = toplevel->xdg_toplevel->base->geometry.width;
 	int h = (int)(room / (gw > w ? (double)w / gw : 1.0));	/* (as app_fit) */
 	if ((h != toplevel->sent_h || w != toplevel->sent_w) &&
@@ -10498,6 +10778,9 @@ static double app_draw_fit(struct zt_server *server, struct zt_toplevel *topleve
 static void osk_show(struct zt_server *server, bool visible) {
 	if (visible && server->width == 0) {
 		return;
+	}
+	if (visible && desk_on(server)) {
+		visible = false;	/* Desktop Mode: the hardware keyboard only, never this (the owner, 2026-11-28) */
 	}
 	if (visible != server->osk_visible) {
 		wlr_log(WLR_INFO, "keyboard %s%s", visible ? "shown" : "hidden",
@@ -10801,6 +11084,10 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 		damage(server);
 		return;
 	}
+	if (!toplevel && desk_on(server)) {
+		desk_tiling_show(server, NULL);	/* Desktop Mode: Start is the last column, focused */
+		return;
+	}
 	if (!toplevel) {
         server->pending_command[0] = 0;
         server->pending_pid = 0;
@@ -10817,17 +11104,39 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 			list_relayout(server);
 		}
 		/* the app swings out, then the tiles swing back in */
-		if (previous && previous->mapped) {
+		bool turn_back = !start_land(server) && g_panel_turn && rot_target(server) % 180 != 0;
+		if (turn_back) {
+			/* an upright app on a turned panel, landscape Start behind it:
+			 * the screen's turn is the way back (the owner, 2026-11-28:
+			 * "the animation when pressed home is too slow"); a swing,
+			 * a gap and the tiles, and the turn only after them, took
+			 * well over a second. Start is in place at once, and the turn
+			 * (ROT_MS_90) starts next frame: nothing holds it. The
+			 * app stays drawn, still, until the turn's picture is taken
+			 * (rot_apply lets it go), so the turn carries it away. */
+			server->leaving = previous;
+			anim_stop(server, &server->app_angle);
+			anim_stop(server, &server->app_alpha);
+			anim_stop(server, &server->start_t);
+			server->start_back = true;
+			server->start_t = 0.0f;
+			server->app_angle = 0.0f;
+			server->app_alpha = 1.0f;
+		} else if (previous && previous->mapped) {
 			server->leaving = previous;
 			/* closing is the opening played backwards (the owner,
 			 * 2026-11-21): the app swings back the way it came, over
 			 * APP_IN_MS on the time-reversed curve, the launch's gap,
 			 * then the tiles (start_turn, the launch's clock reversed) */
-			animate_rev(server, &server->app_angle, TURN_IN_DEG, APP_IN_MS, 0);
-			animate_rev(server, &server->app_alpha, 0.0f, APP_IN_MS, 0);
-			start_turn(server, false, APP_IN_MS + BACK_GAP_MS);	/* animate() stretches it */
+			/* the window's own swing out over APP_OUT_MS, not the
+			 * arrival's APP_IN_MS (the owner, 2026-11-28: "the app
+			 * close animation when press home is slow ... the window
+			 * closes", in both orientations; the tiles as they were) */
+			animate_rev(server, &server->app_angle, TURN_IN_DEG, APP_OUT_MS, 0);
+			animate_rev(server, &server->app_alpha, 0.0f, APP_OUT_MS, 0);
+			start_turn(server, false, APP_OUT_MS + BACK_GAP_MS);	/* animate() stretches it */
 			home_flip_arm(server, previous,
-				APP_IN_MS + BACK_GAP_MS + (uint32_t)server->return_ms);
+				APP_OUT_MS + BACK_GAP_MS + (uint32_t)server->return_ms);
 		} else {
 			/* it closed by itself: a moment of black, then Start */
 			server->leaving = NULL;
@@ -10835,6 +11144,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 		}
 		cf_rebuild(server, false);	/* (landscape: the cover-flow as Start comes back) */
 		lf_end(server);		/* (a launch flip given up: Start is back) */
+		server->ts_on = false;	/* (and a turn's splash) */
 		return;
 	}
 	wlr_log(WLR_INFO, "showing app '%s'", app_name(toplevel));
@@ -10847,7 +11157,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	/* Start swings away if it has not already, and the app arrives */
 	server->leaving = NULL;
 	bool start_was_visible = server->start_t < 0.5f;
-	if (anim_target(server, &server->start_t) < 0.999f) {
+	if (anim_target(server, &server->start_t) < 0.999f && !desk_on(server)) {
 		start_turn(server, true, 0);
 	}
 	const char *app_id = toplevel->xdg_toplevel->app_id;
@@ -10890,6 +11200,15 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 		animate(server, &server->app_angle, 0.0f, APP_IN_MS, delay, false);
 		animate(server, &server->app_alpha, 1.0f, APP_IN_MS, delay, false);
 	}
+	if (server->ts_on) {
+		/* (behind the turn's splash: in place, no arrival of its own) */
+		anim_stop(server, &server->app_angle);
+		server->app_angle = 0.0f;
+		if (!toplevel->awaiting) {
+			anim_stop(server, &server->app_alpha);
+			server->app_alpha = 1.0f;
+		}
+	}
 	toplevel->introduced = true;
 	if (!toplevel->awaiting) {
 		server->loading_since = 0;	/* (an SDK app keeps "Loading..." until it is ready) */
@@ -10902,6 +11221,7 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
 	if (server->lf_on) {
 		lf_adopt(server);	/* it arrives as the launch flip's back face */
 	}
+	if (desk_on(server)) desk_tiling_show(server, toplevel);
 }
 
 static pid_t toplevel_pid(struct zt_toplevel *toplevel) {
@@ -10984,14 +11304,14 @@ static void launch_core(struct zt_server *server, const char *command) {
             server->android_compiling = false;
             snprintf(server->pending_command, sizeof(server->pending_command), "%s", command);
             prepare_loading(server);
-            start_turn(server, true, 0);
+            if (!desk_on(server)) start_turn(server, true, 0);
             wl_event_source_timer_update(server->launch_timer, LAUNCH_WAIT_MS);
             return; /* wait for the existing launch, without another process */
         }
 	}
 	if (strncmp(command, "demo:", 5) == 0) {
 		/* nothing to start: Start leaves as it would, and comes back */
-		start_turn(server, true, 0);
+		if (!desk_on(server)) start_turn(server, true, 0);
 		wl_event_source_timer_update(server->launch_timer, server->slow_motion ? 3500 : 900);
 		return;
 	}
@@ -11061,7 +11381,7 @@ static void launch_core(struct zt_server *server, const char *command) {
 	server->loading_since = server->launch_ms;
 	wlr_log(WLR_INFO, "launched '%s' as %d", command, pid);
 	/* turnstile: Start swings away now, the app swings in when it maps */
-	start_turn(server, true, 0);
+	if (!desk_on(server)) start_turn(server, true, 0);
 	wl_event_source_timer_update(server->launch_timer, LAUNCH_WAIT_MS);
 }
 
@@ -11069,7 +11389,7 @@ static void launch_core(struct zt_server *server, const char *command) {
  * turns (an upright-only one turns the screen upright and opens as such) */
 static bool launch_flips(struct zt_server *server, const char *command) {
 	if (!start_land(server) || server->lf_on) {
-		return false;
+		return false;	/* (Desktop Mode too: the flip lands on the app's column, desk_lf_box) */
 	}
 	return server->shown ? app_turns(server->shown) : command_turns(command);
 }
@@ -11089,8 +11409,15 @@ static void launch(struct zt_server *server, const char *command) {
 		damage(server);
 		return;	/* (Waydroid not ready: said on the banner, see "Waydroid in the background") */
 	}
+	/* an upright-only app from landscape on a turned panel: the screen
+	 * turns upright at once (rot_target, urgent) */
+	bool upright = g_panel_turn && start_land(server) && !server->lf_on && !command_turns(command) &&
+		!desk_chosen(server);	/* (Desktop Mode: never upright) */
 	launch_core(server, command);
-	if (!launch_flips(server, command) || !(server->shown || server->pending_command[0])) {
+	if (upright && server->shown && app_turns(server->shown)) {
+		upright = false;
+	}
+	if ((!upright && !launch_flips(server, command)) || !(server->shown || server->pending_command[0])) {
 		return;
 	}
 	if (kind < 0) {
@@ -11132,6 +11459,10 @@ static void launch(struct zt_server *server, const char *command) {
 			snprintf(icon, sizeof(icon), "@%s", server->items[j].key);
 			label = server->items[j].name;
 		}
+	}
+	if (upright) {
+		ts_begin(server, color, icon, label);
+		return;
 	}
 	lf_begin(server, kind, index, src[0], src[1], src[2], src[3], color, icon, label, server->shown);
 }
@@ -11192,6 +11523,7 @@ static int launch_timed_out(void *data) {
 	if (!server->shown) {
 		wlr_log(WLR_INFO, "launch: no window, back to Start");
 		lf_end(server);
+		server->ts_on = false;
 		start_turn(server, false, 0);
 		/* (Android may have been kept awake for a window: waydroid_rewake) */
 		waydroid_power_request(demoloop_active() ? "active" : "idle");
@@ -11733,6 +12065,8 @@ static void wd_badges_redraw(struct zt_server *server) {
 static int wd_grace_over(void *data);
 
 /* The state now, from what is on the system; the badges follow it */
+static char g_wd_queued[512];	/* an Android app opened while Waydroid was not up: opened once it is */
+static bool wd_at_boot(struct zt_server *server);
 static int wd_eval(struct zt_server *server) {
 	int st;
 	bool session = false;
@@ -11778,12 +12112,28 @@ static int wd_eval(struct zt_server *server) {
 			g_wd_start_ms = 0;
 		}
 		g_wd_state = st;
+		if (st == WD_READY && g_wd_queued[0] && (server->shown || server->locked)) {
+			g_wd_queued[0] = 0;	/* (something else opened meanwhile, or locked: not pulled away from it) */
+		}
+		if (st == WD_READY && g_wd_queued[0]) {
+			/* the Android app that started it, opened now it is up */
+			char command[sizeof(g_wd_queued)];
+			snprintf(command, sizeof(command), "%s", g_wd_queued);
+			g_wd_queued[0] = 0;
+			wlr_log(WLR_INFO, "waydroid: up; opening '%s', which started it", command);
+			launch(server, command);
+		} else if (st == WD_FAILED) {
+			g_wd_queued[0] = 0;
+		}
 	}
 	int badge = st == WD_STARTING ? WD_BADGE_WAIT : st == WD_DOWN || st == WD_FAILED ? WD_BADGE_FAIL :
 		WD_BADGE_NONE;
-	/* (not started yet after the boot: waiting, not failed) */
+	/* (not started yet after the boot: waiting, not failed; started only on
+	 * demand and not yet asked for: nothing wrong at all) */
 	if (st == WD_DOWN && g_wd_pending) {
 		badge = WD_BADGE_WAIT;
+	} else if (st == WD_DOWN && !wd_at_boot(server)) {
+		badge = WD_BADGE_NONE;
 	}
 	if (badge != g_wd_badge) {
 		g_wd_badge = badge;
@@ -11809,6 +12159,10 @@ static int wd_changed(int fd, uint32_t mask, void *data) {
 }
 
 /* At the shell's start: the watches, and the state as it is */
+static bool wd_at_boot(struct zt_server *server) {
+	return server->waydroid_at_boot_cfg ? server->waydroid_at_boot_cfg == 1 : !server->tablet_mode;
+}
+
 static void wd_init(struct zt_server *server) {
 	if (g_nested || access(WD_CONFIG, F_OK) != 0) {
 		g_wd_state = WD_NONE;
@@ -11826,11 +12180,15 @@ static void wd_init(struct zt_server *server) {
 		g_wd_fd = fd;
 		g_wd_source = wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, wd_changed, server);
 	}
-	/* not up: started once the lock screen has settled, the word not given yet */
+	/* not up: started once the lock screen has settled, the word not given
+	 * yet; or, not at boot (waydroid_at_boot), when an Android app is opened */
 	if (!wd_unit_runs(WD_SESSION_UNIT)) {
 		char path[256];
 		unlink(runtime_file(path, sizeof(path), WD_GO_NAME));
-		g_wd_pending = true;
+		g_wd_pending = wd_at_boot(server);
+		if (!g_wd_pending) {
+			wlr_log(WLR_INFO, "waydroid: started only when an Android app is opened (waydroid_at_boot off)");
+		}
 	}
 	wd_eval(server);
 }
@@ -11936,7 +12294,13 @@ static bool wd_launch_blocked(struct zt_server *server, const char *command) {
 	}
 	server->tapped = -1;	/* (the tile springs back) */
 	server->tapped_item = -1;
-	if (st == WD_STARTING) {
+	snprintf(g_wd_queued, sizeof(g_wd_queued), "%s", command);	/* (opened once it is up) */
+	if (st == WD_DOWN && !g_wd_was_ready && !wd_at_boot(server)) {
+		/* started on demand: the first Android app opened */
+		wd_toast(server, WD_MSG_BOOTING);
+		g_wd_start_ms = 0;
+		wd_start(server, "an Android app was opened (not started at boot)");
+	} else if (st == WD_STARTING) {
 		wd_toast(server, WD_MSG_BOOTING);
 		if (g_wd_pending) {
 			wd_start(server, "an Android app was tapped before the start was due");
@@ -11998,6 +12362,7 @@ static void cf_rebuild(struct zt_server *server, bool snap_split) {
 		snap(server, &server->cf_drop, 0.0f);
 	}
 	float target = n > 0 ? 1.0f : 0.0f;
+	if (desk_on(server)) target = 0;	/* (Desktop Mode: columns, no cover-flow or split) */
 	if (snap_split) {
 		snap(server, &server->split_t, target);
 	} else if (anim_target(server, &server->split_t) != target) {
@@ -12033,6 +12398,7 @@ static void cf_sweep(struct zt_server *server) {
 
 /* A window going for good: no card or title points at it any more. */
 static void cf_forget(struct zt_server *server, struct zt_toplevel *toplevel) {
+	desk_tiling_forget(server, toplevel);
 	for (int i = 0; i < MAX_CARDS; i++) {
 		if (server->cf_band_of[i] == toplevel) {
 			server->cf_band_of[i] = NULL;
@@ -12147,6 +12513,14 @@ static void cf_split_toggle(struct zt_server *server) {
 	server->cf_w_v = 0;
 	server->cf_w_moving = true;
 	server->cf_sweep_landing = flow;
+	if (flow) {
+		/* on the first card already as it fades in: the sweep once the
+		 * divider lands starts there, not the last card the previous one
+		 * ended on jumping back to the first (the owner, 2026-11-28) */
+		anim_stop(server, &server->cf_x);
+		server->cf_moving = false;
+		server->cf_x = 0.0f;
+	}
 	server->physics_ms = now_ms();
 	server->moving = true;
 	server->cf_flow_kept = flow;
@@ -12170,8 +12544,9 @@ static void cf_prepare(struct zt_server *server, struct zt_toplevel *t) {
 			!t->xdg_toplevel->base->initialized) {
 		return;
 	}
-	int w = area_w(server), gw = t->xdg_toplevel->base->geometry.width;
-	int h = (int)(area_h(server) / (gw > w ? (double)w / gw : 1.0));
+	double zoom = app_zoom(server, t);
+	int w = (int)lround(area_w(server) / zoom), gw = t->xdg_toplevel->base->geometry.width;
+	int h = (int)(area_h(server) / zoom / (gw > w ? (double)w / gw : 1.0));
 	t->sent_w = w;
 	t->sent_h = h;
 	t->size_serial = wlr_xdg_toplevel_set_size(t->xdg_toplevel, w, h);
@@ -12317,6 +12692,14 @@ static void shade_activate(struct zt_server *server, int index) {
 		damage(server);
 		break;
 	case 100 + Q_FLASHLIGHT: {
+		if (server->desk_avail) {
+			/* a tablet's: Desktop Mode in the flashlight's place */
+			hap(server, HAP_TAP, HG_SYSTEM);
+			desk_mode_set(server, !server->desk_mode, true);
+			draw_shade(server);
+			damage(server);
+			break;
+		}
 		/* the rear flash LED at a torch's current (leds/zrn-flash.ko) */
 		FILE *f = fopen(TORCH_PATH, "w");
 		if (!f) {
@@ -13216,6 +13599,7 @@ static bool waydroid_rewake(struct zt_server *server, struct zt_toplevel *toplev
 static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
 	struct zt_toplevel *toplevel = wl_container_of(listener, toplevel, unmap);
 	struct zt_server *server = toplevel->server;
+	desk_tiling_forget(server, toplevel);
 	if (call_front(server) == toplevel && server->shown == toplevel) {
 		/* the phone gone (its call over, its panels flipped out): what it
 		 * covered comes back as it was, the backdrop gone in the same frame */
@@ -13296,6 +13680,13 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 			toplevel->sent_h = server->height - STATUS_H - NAV_H;
 			toplevel->sent_w = server->width;
 		}
+		double zoom = app_zoom(server, toplevel);
+		if (zoom < 1.0) {
+			toplevel->sent_w = (int)lround(toplevel->sent_w / zoom);
+			toplevel->sent_h = (int)lround(toplevel->sent_h / zoom);
+			/* its pixels one to one on the glass, drawn at zoom */
+			app_zoom_tell(server, toplevel, zoom);
+		}
 		wlr_xdg_toplevel_set_size(toplevel->xdg_toplevel, toplevel->sent_w, toplevel->sent_h);
 		wlr_xdg_toplevel_set_maximized(toplevel->xdg_toplevel, true);
 		wlr_xdg_toplevel_set_tiled(toplevel->xdg_toplevel,
@@ -13319,6 +13710,10 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data) {
 		damage(server);
 	}
 	if (first_frame) {
+		struct wlr_box *fg = &xdg->geometry;
+		wlr_log(WLR_INFO, "app '%s': first frame %dx%d (buffer %dx%d, scale %d), asked %dx%d",
+			app_name(toplevel), fg->width, fg->height, xdg->surface->current.buffer_width,
+			xdg->surface->current.buffer_height, xdg->surface->current.scale, toplevel->sent_w, toplevel->sent_h);
 		cf_rebuild(server, false);	/* a new card for the cover-flow */
 	} else if (buffer && start_land(server) && !server->shown && server->split_t > 0.001f &&
 			server->start_t < 0.999f) {
@@ -13537,6 +13932,7 @@ static void app_origin(struct zt_toplevel *toplevel, double *x, double *y) {
 
 static struct wlr_surface *surface_at(struct zt_server *server, double x, double y,
 		double *sx, double *sy) {
+	if (desk_on(server)) return desk_surface_at(server, x, y, sx, sy, NULL);
 	if (!server->shown) {
 		return NULL;
 	}
@@ -14164,7 +14560,13 @@ static int press_fired(void *data) {
 }
 
 /* A nav button, or the phone's own key for it, pressed and let go. */
+static bool tm_is_open(void);
+static void tm_close(struct zt_server *server);
 static void nav_activate(struct zt_server *server, int index) {
+	if (tm_is_open()) {
+		if (index == NAV_BACK) tm_close(server);	/* back leaves the touch map */
+		return;
+	}
 	if (server->locked && server->pc_pad) {
 		if (index == NAV_BACK) pc_pad_close(server);	/* the lock drops back */
 		return;
@@ -15682,9 +16084,44 @@ static void card_close(struct zt_server *server, struct zt_toplevel *gone) {
  * the view frame (the apps, Start, the keyboard, the banners) goes by (x, y),
  * the same point in the view; the bars, the lock and the action centre's pull
  * go by the glass. Upright the two are the same. */
+/* The session keyring (gnome-keyring's "login") opens with the lock's
+ * passcode, once: the first right passcode, or the first swipe when the
+ * daemon said no passcode is set (then it is unprotected). zrn-keyring gets
+ * the passcode on a pipe, never on its command line; it does nothing where
+ * gnome-keyring is not installed. SIGCHLD is ignored, so it is reaped. */
+#define ZRN_KEYRING "/usr/local/bin/zrn-keyring"
+static void keyring_open(struct zt_server *server, const char *pass) {
+	if (server->keyring_tried || access(ZRN_KEYRING, X_OK) < 0) return;
+	server->keyring_tried = true;
+	int p[2];
+	if (pipe2(p, O_CLOEXEC) < 0) return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		dup2(p[0], 0);
+		closefrom(3);
+		signal(SIGCHLD, SIG_DFL);
+		execl(ZRN_KEYRING, "zrn-keyring", "unlock", (char *)NULL);
+		_exit(127);
+	}
+	close(p[0]);
+	if (pid > 0) {
+		size_t n = strlen(pass);
+		if (n && write(p[1], pass, n) != (ssize_t)n)	/* under PIPE_BUF: never blocks */
+			wlr_log(WLR_ERROR, "keyring: could not hand over the passcode");
+	}
+	close(p[1]);
+	wlr_log(WLR_INFO, "keyring: opening (%s)", pass[0] ? "passcode" : "no passcode, unprotected");
+}
+
 /* The lock opens: the swipe, or a right passcode. The only place the lock
  * is let go. */
 static void lock_open(struct zt_server *server) {
+	/* (no passcode daemon at all, as on the Fujitsu tablet: no passcode can
+	 * be set, so the swipe is the unlock) */
+	if (!server->keyring_tried && !server->pc_required &&
+			(server->pc_status_ms || access(pc_socket_path(), F_OK) != 0))
+		keyring_open(server, "");
+	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	server->pc_pad = false;
 	server->pc_checking = false;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
@@ -15698,7 +16135,7 @@ static void lock_open(struct zt_server *server) {
 	}
 	hap(server, HAP_TAP, HG_SLIDE);
 	ui_sound(server, UIS_UNLOCK);
-	animate(server, &server->lock_y, (float)-server->height, 200, 0, false);
+	animate(server, &server->lock_y, (float)-view_h(server), 200, 0, false);
 	if (retro_on(server) && server->shown) {
 		/* the app that was open lights up again, dot by dot */
 		server->app_angle = TURN_IN_DEG;
@@ -15829,6 +16266,12 @@ static int pc_cb_status(int fd, uint32_t mask, void *data) {
 	}
 	server->pc_required = enabled;
 	server->pc_status_ms = now_ms() | 1;
+	if (!enabled && !server->locked && !server->keyring_tried) {
+		/* swiped open before the daemon said no passcode is set (7 s into
+		 * a start): the keyring was left shut, and ZapFast found no
+		 * keyring (2026-11-28); opened now, as the swipe would have */
+		keyring_open(server, "");
+	}
 	pc_take_wait(server, reply);
 	if (!enabled && server->pc_pad) {
 		server->pc_pad = false;	/* turned off meanwhile: the plain lock again */
@@ -15861,6 +16304,7 @@ static void pc_pad_close(struct zt_server *server) {
 	if (!server->pc_pad) return;
 	server->pc_pad = false;
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
+	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	pc_drop(server, true);
 	server->pc_checking = false;
 	animate(server, &server->lock_y, 0.0f, 220, 0, false);
@@ -15875,9 +16319,11 @@ static void pc_verdict(struct zt_server *server, const char *reply) {
 		wlr_log(WLR_INFO, "passcode ok");
 		server->pc_failures = 0;
 		server->pc_locked_until = 0;
+		keyring_open(server, server->pc_sent);
 		lock_open(server);
 		return;
 	}
+	explicit_bzero(server->pc_sent, sizeof(server->pc_sent));
 	if (reply) pc_get(reply, "code", code, sizeof(code));
 	if (reply && (!strcmp(code, "wrong") || !strcmp(code, "locked"))) {
 		pc_take_wait(server, reply);
@@ -15935,6 +16381,7 @@ static int pc_tick(void *data) {
 static void pc_submit(struct zt_server *server) {
 	char msg[128];
 	int len = snprintf(msg, sizeof(msg), "verify\npass=%s", server->pc_typed);
+	memcpy(server->pc_sent, server->pc_typed, sizeof(server->pc_sent));
 	explicit_bzero(server->pc_typed, sizeof(server->pc_typed));
 	server->pc_fd = len > 0 && len < (int)sizeof(msg) ? pc_send(msg, (size_t)len) : -1;
 	explicit_bzero(msg, sizeof(msg));
@@ -15951,27 +16398,51 @@ static void pc_submit(struct zt_server *server) {
 	draw_pc(server);
 }
 
-/* the pad's geometry, in screen points */
-struct pc_geo { double top, box_y, note_y, keys_y, kw, kh, gap, em_y; };
+/* the pad's geometry, in view points. Upright: the panel from 0.26 of the
+ * height down, the keys across under the boxes. Landscape (a turned panel,
+ * whose view is too short for that): the panel over the whole view, the key
+ * grid on the right half centred between the status row and the bottom, and
+ * on the left "enter PIN" level with the grid's top, the boxes, the note,
+ * and "emergency call" level with the grid's bottom. */
+struct pc_geo { double W, H, top, box_y, note_y, keys_y, kx, kw, kh, gap, em_x, em_y, em_w; bool land; };
 static struct pc_geo pc_geo(struct zt_server *server) {
 	struct pc_geo g;
-	g.top = server->height * 0.26;
+	g.W = view_w(server);
+	g.H = view_h(server);
+	g.land = g.W > g.H;
+	g.gap = 6;
+	g.kh = 62;
+	g.em_w = text_width("emergency call", FONT_SEMILIGHT, 17) + 28;
+	if (g.land) {
+		double grid = 4 * g.kh + 3 * g.gap;
+		g.keys_y = round(STATUS_H + (g.H - STATUS_H - grid) / 2);
+		g.kx = round(g.W / 2 + 12);
+		g.kw = (g.W - 24 - g.kx - 2 * g.gap) / 3;
+		g.top = g.keys_y - 8 - 16;	/* (so that the text's capitals stand level with the grid's top) */
+		g.box_y = g.top + 62;	/* (the text, boxes and note spaced as upright) */
+		g.note_y = g.box_y + 46;
+		g.em_x = 24;
+		g.em_y = g.keys_y + grid - 38 - 3;	/* (the button sits 3 into its 44 row) */
+		return g;
+	}
+	g.top = g.H * 0.26;
 	g.box_y = g.top + 62;
 	g.note_y = g.box_y + 46;
 	g.keys_y = g.note_y + 28;
-	g.gap = 6;
-	g.kh = 62;
-	g.kw = (server->width - 2 * 24 - 2 * g.gap) / 3;
+	g.kx = 24;
+	g.kw = (g.W - 2 * 24 - 2 * g.gap) / 3;
 	g.em_y = g.keys_y + 4 * (g.kh + g.gap) + 4;
+	g.em_x = (g.W - g.em_w) / 2;
 	return g;
 }
 
 /* which key (0..11), PC_EMERGENCY, or -1 */
 static int pc_hit(struct zt_server *server, double x, double y) {
 	struct pc_geo g = pc_geo(server);
-	if (y >= g.em_y && y < g.em_y + 44) return PC_EMERGENCY;
-	if (y < g.keys_y || x < 24 || x >= server->width - 24) return -1;
-	int row = (int)((y - g.keys_y) / (g.kh + g.gap)), col = (int)((x - 24) / (g.kw + g.gap));
+	if (g.land ? x >= g.em_x - 12 && x < g.em_x + g.em_w + 12 && y >= g.em_y && y < g.em_y + 44 :
+			y >= g.em_y && y < g.em_y + 44) return PC_EMERGENCY;
+	if (y < g.keys_y || x < g.kx || x >= g.kx + 3 * g.kw + 2 * g.gap) return -1;
+	int row = (int)((y - g.keys_y) / (g.kh + g.gap)), col = (int)((x - g.kx) / (g.kw + g.gap));
 	if (row > 3 || col > 2) return -1;
 	return row * 3 + col;
 }
@@ -15979,7 +16450,7 @@ static int pc_hit(struct zt_server *server, double x, double y) {
 static void draw_pc(struct zt_server *server) {
 	if (!server->width) return;
 	struct pc_geo g = pc_geo(server);
-	double W = server->width, H = server->height;
+	double W = g.W, H = g.H, panel_top = g.land ? 0 : g.top;
 	double ar = ((server->accent >> 16) & 0xff) / 255.0, ag = ((server->accent >> 8) & 0xff) / 255.0,
 		ab = (server->accent & 0xff) / 255.0;
 	bool waiting = pc_wait_left(server) > 0, off = waiting || server->pc_checking;
@@ -15990,7 +16461,7 @@ static void draw_pc(struct zt_server *server) {
 	cairo_paint(cr);
 	cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 	cairo_set_source_rgba(cr, 0, 0, 0, 0.7);
-	cairo_rectangle(cr, 0, g.top, W, H - g.top);
+	cairo_rectangle(cr, 0, panel_top, W, H - panel_top);
 	cairo_fill(cr);
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	draw_text(cr, "enter PIN", FONT_SEMILIGHT, 24, 24, g.top + 16, 0, 0, false);
@@ -16001,7 +16472,7 @@ static void draw_pc(struct zt_server *server) {
 	}
 	static const char *labels[PC_KEYS] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "delete", "0", "ok" };
 	for (int i = 0; i < PC_KEYS; i++) {
-		double x = 24 + (i % 3) * (g.kw + g.gap), y = g.keys_y + (i / 3) * (g.kh + g.gap);
+		double x = g.kx + (i % 3) * (g.kw + g.gap), y = g.keys_y + (i / 3) * (g.kh + g.gap);
 		bool down = server->pc_pressed == i && !off;
 		if (down) cairo_set_source_rgb(cr, ar, ag, ab);
 		else cairo_set_source_rgba(cr, 1, 1, 1, off ? 0.14 * 0.4 : 0.14);
@@ -16013,11 +16484,11 @@ static void draw_pc(struct zt_server *server) {
 	}
 	cairo_set_source_rgb(cr, 1, 1, 1);
 	cairo_set_line_width(cr, 2);
-	double ew = text_width("emergency call", FONT_SEMILIGHT, 17) + 28;
-	cairo_rectangle(cr, (W - ew) / 2, g.em_y + 3, ew, 38);
+	double ew = g.em_w;
+	cairo_rectangle(cr, g.em_x, g.em_y + 3, ew, 38);
 	if (server->pc_pressed == PC_EMERGENCY) cairo_fill(cr); else cairo_stroke(cr);
 	if (server->pc_pressed == PC_EMERGENCY) cairo_set_source_rgb(cr, 0, 0, 0);
-	draw_text(cr, "emergency call", FONT_SEMILIGHT, 17, (W - ew) / 2, g.em_y + 3, ew, 38, true);
+	draw_text(cr, "emergency call", FONT_SEMILIGHT, 17, g.em_x, g.em_y + 3, ew, 38, true);
 	zt_buffer_show(server, &server->pc_layer, buffer, cr, W, H);
 	/* the boxes, a layer of their own: they shake without a redraw */
 	struct zt_buffer *bb = zt_buffer_create(server, W, 40, &cr);
@@ -16074,7 +16545,7 @@ static void pc_touch_up(struct zt_server *server, struct touch_point *p, bool ca
 	int k = p->index >= 100 ? p->index - 100 : -1;
 	bool was = server->pc_pressed >= 0;
 	server->pc_pressed = -1;
-	if (!cancelled && p->moved && p->py - p->py0 > server->height / 6.0) {
+	if (!cancelled && p->moved && p->y - p->y0 > view_h(server) / 6.0) {
 		pc_pad_close(server);
 		return;
 	}
@@ -16314,7 +16785,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		p->role = ROLE_LOCK;	/* nothing under it can be reached */
 		p->index = -1;
 		if (server->pc_pad && !retro_on(server)) {
-			pc_touch_down(server, p, px, py);
+			pc_touch_down(server, p, x, y);	/* (the pad is laid out in the view) */
 			return;
 		}
 		if (!retro_on(server)) pc_status_refresh(server);	/* fresh by the time the swipe ends */
@@ -16342,6 +16813,8 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		p->t_last = time;
 		return;
 	}
+	if (desk_on(server) && id == POINTER_TOUCH_ID && desk_status_touch(server, px, py)) { p->role = ROLE_NONE; return; }	/* desk: a status icon clicked */
+	if (desk_on(server) && id == POINTER_TOUCH_ID && desk_close_click(server, x, y)) { p->role = ROLE_NONE; return; }	/* desk: an app's close mark */
 	if (server->shade_open && py < server->height - NAV_H) {
 		/* the panel is down: its buttons, or a drag to push it back up.
 		 * (The action centre is still drawn on the glass: its points.) */
@@ -16443,6 +16916,12 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	}
 
 	if (py >= server->height - NAV_H) {
+		if (desk_on(server)) {
+			/* Desktop Mode: the strip of apps, no buttons */
+			desk_strip_touch(server, -1, px);
+			p->role = ROLE_NONE;
+			return;
+		}
 		/* the nav bar: its buttons stay where they are on the glass */
 		p->role = ROLE_NAV;
 		p->index = (int)(px / (server->width / 3.0));
@@ -16505,6 +16984,7 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 		damage(server);
 		return;
 	}
+	if (desk_on(server) && desk_touch_begin(server, p, x, y, time)) return;
 	if (!server->shown) {
 		p->role = ROLE_START;
 		p->index = -1;
@@ -16689,6 +17169,9 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		server->drag_until = now_ms() + 100;
 	}
 	switch (p->role) {
+	case ROLE_DESK_DIV:
+		desk_touch_update(server, p, x, y, time);
+		break;
 	case ROLE_RETRO:
 		if (server->dm) {
 			/* three fingers pushed up together: the launcher's settings */
@@ -16825,8 +17308,8 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		}
 		if (p->moved && server->locked) {
 			/* it goes up with the finger, and no lower than where it sits
-			 * (the lock is upright on the glass: the glass's points) */
-			server->lock_y = py < p->py0 ? (float)(py - p->py0) : 0.0f;
+			 * (in the view: upright on a phone, turned with the panel's turn) */
+			server->lock_y = y < p->y0 ? (float)(y - p->y0) : 0.0f;
 			damage(server);
 		}
 		break;
@@ -17034,6 +17517,9 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		return;
 	}
 	switch (p->role) {
+	case ROLE_DESK_DIV:
+		desk_touch_end(server, p, time);
+		break;
 	case ROLE_RETRO:
 		if (server->dm) {
 			dm_launcher_touch(server->dm, cancelled ? DM_TOUCH_CANCEL : DM_TOUCH_UP,
@@ -17201,7 +17687,7 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 				break;
 			}
 		}
-		if (dm_swiped || (!retro_on(server) && !cancelled && p->py - p->py0 < -server->height / 5.0)) {
+		if (dm_swiped || (!retro_on(server) && !cancelled && p->y - p->y0 < -view_h(server) / 5.0)) {
 			if (pc_needed(server) && !retro_on(server)) {
 				pc_pad_open(server);	/* the lock rises and the pad comes up */
 				break;
@@ -17422,38 +17908,681 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 	}
 }
 
+/* ---- dead spots and the touch map ----------------------------------------- */
+
+/*
+ * A panel that fires ghost touches at fixed places (the Fujitsu tablet's)
+ * has those places switched off by hand. Each dead spot is kept where it is
+ * on the glass: in the touch device's own 0..1 (as wlroots gives it, before
+ * the portrait shell is laid on the panel or turned with the device), with a
+ * radius in millimetres. ~/.config/ztmetro/touch-deadspots, one per line:
+ *
+ *     U V RADIUS_MM
+ *
+ * A contact that starts inside one is held, not passed on; if it then moves
+ * clearly out of the spot (a real finger dragging across), it is let in from
+ * there. The touch map (ctl `touchmap open`, Settings > touch) shows every
+ * contact, drops none, and is where spots are switched off and on again.
+ */
+#define DS_MAX		64
+#define DS_HELD_MAX	16
+#define DS_RADIUS_MM	5.0
+#define DS_OUT_MM	3.0	/* beyond the radius before a held contact counts as a finger */
+#define TM_TRAIL	64
+#define TM_FADE_MS	1500
+#define TM_TAP_MM	4.0
+#define TM_TAP_MS	700
+#define TM_HOLD_MS	600	/* a spot is switched off or on only by a press held this long: */
+#define TM_HOLD_MM	3.0	/* (staying this near) a ghost's blip is under 60 ms */
+
+struct ds_spot { double u, v, r; };
+static struct ds_spot g_ds[DS_MAX];
+static int g_ds_n;
+
+struct ds_hold {
+	bool used;
+	int32_t id;
+	int spot;
+	double px, py;		/* where it is on the glass, output points */
+};
+static struct ds_hold g_ds_hold[DS_HELD_MAX];
+
+struct tm_contact {
+	bool used, up;
+	int32_t id;
+	double u0, v0, u, v;	/* the device's 0..1 */
+	double far_mm;		/* the farthest it went from where it started */
+	uint32_t t0, t_up;
+	bool in_spot;		/* it started in a dead spot */
+	int target;		/* what holding it switches: a spot's index, -2 the chosen place, -1 nothing */
+	uint32_t t_down;	/* (now_ms) */
+	bool fired;
+	int n;
+	float tx[TM_TRAIL], ty[TM_TRAIL];	/* its trail, output points, oldest first */
+};
+
+static struct {
+	bool open;
+	struct tm_contact c[MAX_TOUCH];
+	int sel;		/* a dead spot tapped once: tapped again it is switched on (-1 none) */
+	bool cand;		/* a place tapped once: tapped again it is switched off */
+	double cu, cv;
+	struct zt_layer page;	/* the map's words and its circles, in the view frame */
+	struct zt_layer disc, ring;	/* a contact, and a held one */
+	bool idle_queued;
+	int drawn_orient;
+	uint32_t drawn_accent;
+	bool drawn_light;
+	double back_x, back_y, back_w, back_h;	/* "back", in view points */
+	bool near_nav;		/* the last place tapped was refused: its circle on the nav bar */
+} g_tm = { .sel = -1, .drawn_orient = -1 };
+
+static void ds_path(char *out, size_t size) {
+	const char *home = getenv("HOME");
+	snprintf(out, size, "%s/.config/ztmetro/touch-deadspots", home ? home : "");
+}
+
+static void ds_load(void) {
+	char path[512], line[256];
+	ds_path(path, sizeof(path));
+	g_ds_n = 0;
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		return;
+	}
+	while (g_ds_n < DS_MAX && fgets(line, sizeof(line), f)) {
+		struct ds_spot s;
+		if (line[0] == '#' || sscanf(line, "%lf %lf %lf", &s.u, &s.v, &s.r) != 3) {
+			continue;
+		}
+		if (s.u < 0 || s.u > 1 || s.v < 0 || s.v > 1 || s.r <= 0 || s.r > 50) {
+			continue;
+		}
+		g_ds[g_ds_n++] = s;
+	}
+	fclose(f);
+	wlr_log(WLR_INFO, "touch: %d dead spot%s", g_ds_n, g_ds_n == 1 ? "" : "s");
+}
+
+static void ds_save(void) {
+	char path[512], tmp[520];
+	ds_path(path, sizeof(path));
+	snprintf(tmp, sizeof(tmp), "%s.new", path);
+	FILE *f = fopen(tmp, "w");
+	if (!f) {
+		wlr_log(WLR_ERROR, "touch: cannot write %s: %s", tmp, strerror(errno));
+		return;
+	}
+	fprintf(f, "# ztMETRO touch dead spots: U V RADIUS_MM, U and V the touch panel's own 0..1\n");
+	for (int i = 0; i < g_ds_n; i++) {
+		fprintf(f, "%.5f %.5f %.2f\n", g_ds[i].u, g_ds[i].v, g_ds[i].r);
+	}
+	fclose(f);
+	if (rename(tmp, path) < 0) {
+		wlr_log(WLR_ERROR, "touch: cannot replace %s: %s", path, strerror(errno));
+	}
+}
+
+/* The panel's size in millimetres, along the device's own axes. */
+static void ds_panel_mm(struct zt_server *server, double *mw, double *mh) {
+	struct wlr_output *o = server->output ? server->output->wlr_output : NULL;
+	if (o && o->phys_width > 0 && o->phys_height > 0) {
+		*mw = o->phys_width;
+		*mh = o->phys_height;
+		return;
+	}
+	*mw = (o ? o->width : 1080) / 6.3;	/* (no size given: 160 dpi) */
+	*mh = (o ? o->height : 1920) / 6.3;
+}
+
+static double ds_mm(struct zt_server *server, double u1, double v1, double u2, double v2) {
+	double mw, mh;
+	ds_panel_mm(server, &mw, &mh);
+	return hypot((u1 - u2) * mw, (v1 - v2) * mh);
+}
+
+/* output points per millimetre */
+static double ds_ppm(struct zt_server *server) {
+	double mw, mh;
+	ds_panel_mm(server, &mw, &mh);
+	return server->width / (g_panel_turn ? mh : mw);
+}
+
+/* the dead spot nearest (u, v) that holds it, -1 none; `slack` mm more */
+static int ds_find(struct zt_server *server, double u, double v, double slack) {
+	int best = -1;
+	double best_d = 1e9;
+	for (int i = 0; i < g_ds_n; i++) {
+		double d = ds_mm(server, u, v, g_ds[i].u, g_ds[i].v);
+		if (d <= g_ds[i].r + slack && d < best_d) {
+			best = i;
+			best_d = d;
+		}
+	}
+	return best;
+}
+
+static void ds_glass(struct zt_server *server, double u, double v, double *px, double *py) {
+	double a, b;
+	panel_point(u, v, &a, &b);
+	*px = a * server->width;
+	*py = b * server->height;
+}
+
+static struct ds_hold *ds_held(int32_t id) {
+	for (int i = 0; i < DS_HELD_MAX; i++) {
+		if (g_ds_hold[i].used && g_ds_hold[i].id == id) {
+			return &g_ds_hold[i];
+		}
+	}
+	return NULL;
+}
+
+/* a disc and a ring, white on clear, for the dots (drawn at any size) */
+static void tm_make_marks(struct zt_server *server) {
+	if (g_tm.disc.tex && g_tm.ring.tex) {
+		return;
+	}
+	for (int k = 0; k < 2; k++) {
+		cairo_t *cr;
+		double s = 48;
+		struct zt_buffer *buffer = zt_buffer_create(server, s, s, &cr);
+		/* white on a dark rim: seen on a white app and on a black one */
+		if (k == 0) {
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 1, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+			cairo_fill(cr);
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 5, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 1, 1, 1, 1);
+			cairo_fill(cr);
+		} else {
+			cairo_set_line_width(cr, 10);
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 6, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 0, 0, 0, 0.6);
+			cairo_stroke(cr);
+			cairo_set_line_width(cr, 4);
+			cairo_arc(cr, s / 2, s / 2, s / 2 - 6, 0, 2 * M_PI);
+			cairo_set_source_rgba(cr, 1, 1, 1, 1);
+			cairo_stroke(cr);
+		}
+		zt_buffer_show(server, k ? &g_tm.ring : &g_tm.disc, buffer, cr, s, s);
+	}
+}
+
+static void mark_draw(struct zt_server *server, struct zt_layer *mark, double cx, double cy,
+		double size, float alpha) {
+	if (!mark->tex) {
+		return;
+	}
+	float m[16];
+	mat_identity(m);
+	mat_translate(m, (float)(cx - size / 2), (float)(cy - size / 2));
+	mat_scale(m, (float)size, (float)size);
+	quad(server, GL_TEXTURE_2D, mark->tex, m, alpha, true, false,
+		(float)mark->pw / mark->tw, (float)mark->ph / mark->th);
+}
+
+/* The map's page: the title, what to do, and every dead spot as a circle.
+ * Drawn again only when one of those changes (or the view turns). */
+static void tm_draw_page(struct zt_server *server) {
+	double vw = view_w(server), vh = view_h(server);
+	bool light = shell_light(server);
+	double ink = light ? 0 : 1;
+	double ppm = ds_ppm(server);
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, vw, vh, &cr);
+	double top = inset_top(server) + 8, left = 20 + inset_left(server);
+	double width = vw - left - 20 - inset_right(server);
+
+	/* the circles first: the words stay readable over them */
+	for (int i = 0; i < g_ds_n; i++) {
+		double px, py, x, y;
+		ds_glass(server, g_ds[i].u, g_ds[i].v, &px, &py);
+		phys_to_view(server, px, py, &x, &y);
+		double r = g_ds[i].r * ppm;
+		if (i == g_tm.sel) {
+			set_rgb(cr, server->accent);
+			cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+			cairo_fill(cr);
+		}
+		cairo_set_source_rgba(cr, ink, ink, ink, i == g_tm.sel ? 1 : 0.7);
+		cairo_set_line_width(cr, 2);
+		cairo_arc(cr, x, y, r, 0, 2 * M_PI);
+		cairo_stroke(cr);
+		cairo_move_to(cr, x - r * 0.5, y - r * 0.5);	/* switched off: struck through */
+		cairo_line_to(cr, x + r * 0.5, y + r * 0.5);
+		cairo_stroke(cr);
+	}
+	if (g_tm.cand) {
+		double px, py, x, y;
+		ds_glass(server, g_tm.cu, g_tm.cv, &px, &py);
+		phys_to_view(server, px, py, &x, &y);
+		set_rgb(cr, server->accent);
+		cairo_set_line_width(cr, 3);
+		cairo_arc(cr, x, y, DS_RADIUS_MM * ppm, 0, 2 * M_PI);
+		cairo_stroke(cr);
+	}
+
+	cairo_set_source_rgb(cr, ink, ink, ink);
+	draw_text(cr, "TOUCH", FONT_SEMIBOLD, 14, left, top, width, 0, false);
+	draw_text(cr, "touch map", FONT_LIGHT, 44, left - 2, top + 20, width, 0, false);
+	char line[256];
+	if (g_tm.near_nav) {
+		snprintf(line, sizeof(line), "Too close to the navigation bar: a spot there would block its buttons.");
+	} else if (g_tm.sel >= 0) {
+		snprintf(line, sizeof(line), "Press and hold the spot to switch it back on.");
+	} else if (g_tm.cand) {
+		snprintf(line, sizeof(line), "Press and hold inside the circle to switch this spot off.");
+	} else {
+		snprintf(line, sizeof(line), "Every touch is shown here, none ignored. Tap where the screen "
+			"touches itself, then press and hold there to switch that spot off. Hold a struck spot "
+			"to turn it back on.");
+	}
+	if (g_tm.sel >= 0 || g_tm.cand || g_tm.near_nav) {
+		set_rgb(cr, server->accent);
+	} else {
+		cairo_set_source_rgba(cr, ink, ink, ink, 0.6);
+	}
+	wrap_text(cr, line, FONT_REGULAR, 15, left, top + 84, width, false);
+	cairo_set_source_rgba(cr, ink, ink, ink, 0.6);
+	snprintf(line, sizeof(line), g_ds_n == 1 ? "1 spot switched off" : "%d spots switched off", g_ds_n);
+	draw_text(cr, line, FONT_REGULAR, 15, left, vh - 46 - inset_bottom(server), width - 90, 0, false);
+	cairo_set_source_rgb(cr, ink, ink, ink);
+	g_tm.back_w = 96;
+	g_tm.back_h = 64;
+	g_tm.back_x = vw - inset_right(server) - g_tm.back_w;
+	g_tm.back_y = vh - inset_bottom(server) - g_tm.back_h;
+	draw_text(cr, "back", FONT_SEMILIGHT, 20, g_tm.back_x + 20, g_tm.back_y + 18, 70, 0, false);
+	zt_buffer_show(server, &g_tm.page, buffer, cr, vw, vh);
+	g_tm.drawn_orient = server->orient;
+	g_tm.drawn_accent = server->accent;
+	g_tm.drawn_light = light;
+}
+
+static void tm_idle(void *data) {
+	struct zt_server *server = data;
+	g_tm.idle_queued = false;
+	if (!server->output || server->width <= 0) {
+		return;
+	}
+	tm_make_marks(server);
+	if (g_tm.open) {
+		tm_draw_page(server);
+	}
+	damage(server);
+}
+
+/* (the drawing is made off the frame, from the event loop) */
+static void tm_dirty(struct zt_server *server) {
+	if (!g_tm.idle_queued) {
+		g_tm.idle_queued = true;
+		wl_event_loop_add_idle(server->loop, tm_idle, server);
+	}
+	damage(server);
+}
+
+static void tm_open(struct zt_server *server) {
+	if (g_tm.open) {
+		return;
+	}
+	/* what the shell had in hand is cancelled: the map has the glass now */
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		if (server->touches[i].used) {
+			touch_end(server, server->touches[i].id, now_ms(), true);
+		}
+	}
+	memset(g_ds_hold, 0, sizeof(g_ds_hold));
+	memset(g_tm.c, 0, sizeof(g_tm.c));
+	g_tm.open = true;
+	g_tm.sel = -1;
+	g_tm.cand = false;
+	g_tm.back_x = g_tm.back_y = 1e9;	/* (until the page is drawn) */
+	wlr_log(WLR_INFO, "touch map: open, %d dead spots", g_ds_n);
+	tm_dirty(server);
+}
+
+static void tm_close(struct zt_server *server) {
+	if (!g_tm.open) {
+		return;
+	}
+	g_tm.open = false;
+	memset(g_tm.c, 0, sizeof(g_tm.c));
+	wlr_log(WLR_INFO, "touch map: closed, %d dead spots", g_ds_n);
+	damage(server);
+}
+
+static bool tm_is_open(void) {
+	return g_tm.open;
+}
+
+static struct tm_contact *tm_find(int32_t id, bool create) {
+	struct tm_contact *spare = NULL, *oldest = NULL;
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		struct tm_contact *c = &g_tm.c[i];
+		if (c->used && !c->up && c->id == id) {
+			return c;
+		}
+		if (!c->used && !spare) {
+			spare = c;
+		}
+		if (c->used && c->up && (!oldest || c->t_up < oldest->t_up)) {
+			oldest = c;
+		}
+	}
+	if (!create) {
+		return NULL;
+	}
+	if (!spare) {
+		spare = oldest;	/* a faded trail makes room */
+	}
+	if (spare) {
+		memset(spare, 0, sizeof(*spare));
+		spare->used = true;
+		spare->id = id;
+	}
+	return spare;
+}
+
+static void tm_point(struct zt_server *server, struct tm_contact *c, double u, double v) {
+	double px, py;
+	c->u = u;
+	c->v = v;
+	ds_glass(server, u, v, &px, &py);
+	if (c->n == TM_TRAIL) {
+		memmove(c->tx, c->tx + 1, (TM_TRAIL - 1) * sizeof(float));
+		memmove(c->ty, c->ty + 1, (TM_TRAIL - 1) * sizeof(float));
+		c->n--;
+	}
+	c->tx[c->n] = (float)px;
+	c->ty[c->n] = (float)py;
+	c->n++;
+	double d = ds_mm(server, c->u0, c->v0, u, v);
+	if (d > c->far_mm) {
+		c->far_mm = d;
+	}
+	damage(server);
+}
+
+/* A tap on the map: on "back", out; on a dead spot, chosen, and tapped again
+ * switched back on; elsewhere, a place chosen, and tapped again switched off. */
+static void tm_tap(struct zt_server *server, double u, double v) {
+	double px, py, x, y;
+	ds_glass(server, u, v, &px, &py);
+	phys_to_view(server, px, py, &x, &y);
+	if (x >= g_tm.back_x && y >= g_tm.back_y) {
+		tm_close(server);
+		return;
+	}
+	/* a tap only chooses: switching is a press held (tm_hold), which a
+	 * ghost's blip never is */
+	g_tm.near_nav = false;
+	int s = ds_find(server, u, v, 1.0);
+	if (s >= 0) {
+		g_tm.sel = s;
+		g_tm.cand = false;
+	} else if (!(g_tm.cand && ds_mm(server, u, v, g_tm.cu, g_tm.cv) <= DS_RADIUS_MM)) {
+		if (py + (DS_RADIUS_MM + 1.0) * ds_ppm(server) >= server->height - NAV_H) {
+			g_tm.near_nav = true;	/* its circle would cover the nav bar's buttons */
+			g_tm.cand = false;
+		} else {
+			g_tm.cand = true;
+			g_tm.cu = u;
+			g_tm.cv = v;
+		}
+		g_tm.sel = -1;
+	}
+	tm_dirty(server);
+}
+
+/* A press held still inside a spot or the chosen place: switched. */
+static void tm_hold(struct zt_server *server, struct tm_contact *c) {
+	c->fired = true;
+	if (c->target >= 0 && c->target < g_ds_n) {
+		int s = c->target;
+		wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f switched back on (held)", g_ds[s].u, g_ds[s].v);
+		g_ds[s] = g_ds[--g_ds_n];
+		ds_save();
+	} else if (c->target == -2 && g_tm.cand && g_ds_n < DS_MAX) {
+		g_ds[g_ds_n++] = (struct ds_spot){ g_tm.cu, g_tm.cv, DS_RADIUS_MM };
+		wlr_log(WLR_INFO, "touch map: dead spot %.4f %.4f r %.1f mm switched off (held)",
+			g_tm.cu, g_tm.cv, DS_RADIUS_MM);
+		ds_save();
+	}
+	g_tm.cand = false;
+	g_tm.sel = -1;
+	tm_dirty(server);
+}
+
+/* how far into its hold a contact is, 0..1; -1 not holding anything */
+static float tm_hold_t(struct zt_server *server, struct tm_contact *c, uint32_t now) {
+	if (c->up || c->fired || c->target == -1 || c->far_mm > TM_HOLD_MM) {
+		return -1;
+	}
+	(void)server;
+	float t = (float)(uint32_t)(now - c->t_down) / TM_HOLD_MS;
+	return t > 1 ? 1 : t;
+}
+
+/* Every contact of a touchscreen comes through here, in the device's own
+ * 0..1: the map takes it, a dead spot holds it, or the shell has it. */
+static void ptr_hide(struct zt_server *server);
+static void ti_down(struct zt_server *server, int32_t id, double u, double v, uint32_t time) {
+	ptr_hide(server);	/* (a finger: the mouse's circle goes) */
+	double px, py;
+	ds_glass(server, u, v, &px, &py);
+	if (g_tm.open && (!server->screen_on || server->locked)) {
+		tm_close(server);	/* the screen went off under it: the lock, not the map */
+	}
+	if (g_tm.open && py < server->height - NAV_H) {
+		/* (the nav bar stays the shell's: its back leaves the map) */
+		struct tm_contact *c = tm_find(id, true);
+		if (c) {
+			c->u0 = u;
+			c->v0 = v;
+			c->t0 = time;
+			c->in_spot = ds_find(server, u, v, 0) >= 0;
+			c->t_down = now_ms();
+			c->target = ds_find(server, u, v, 1.0);
+			if (c->target < 0) {
+				c->target = g_tm.cand && ds_mm(server, u, v, g_tm.cu, g_tm.cv) <= DS_RADIUS_MM ? -2 : -1;
+			}
+			tm_point(server, c, u, v);
+		}
+		return;
+	}
+	int s = ds_find(server, u, v, 0);
+	if (s >= 0) {
+		for (int i = 0; i < DS_HELD_MAX; i++) {
+			if (!g_ds_hold[i].used) {
+				g_ds_hold[i] = (struct ds_hold){ true, id, s, px, py };
+				break;
+			}
+		}
+		wlr_log(WLR_DEBUG, "touch: contact in dead spot %d held", s);
+		if (server->show_touches) {
+			tm_dirty(server);
+		}
+		return;
+	}
+	touch_begin(server, id, px, py, time);
+}
+
+static void ti_motion(struct zt_server *server, int32_t id, double u, double v, uint32_t time) {
+	double px, py;
+	ds_glass(server, u, v, &px, &py);
+	struct tm_contact *c = g_tm.open ? tm_find(id, false) : NULL;
+	if (c) {
+		tm_point(server, c, u, v);
+		return;
+	}
+	struct ds_hold *h = ds_held(id);
+	if (h) {
+		h->px = px;
+		h->py = py;
+		struct ds_spot *s = &g_ds[h->spot < g_ds_n ? h->spot : 0];
+		if (h->spot >= g_ds_n || ds_mm(server, u, v, s->u, s->v) > s->r + DS_OUT_MM) {
+			/* a finger dragging out of the spot: the shell has it from here */
+			h->used = false;
+			wlr_log(WLR_INFO, "touch: contact from a dead spot dragged out, let in");
+			touch_begin(server, id, px, py, time);
+		}
+		if (server->show_touches) {
+			damage(server);
+		}
+		return;
+	}
+	touch_update(server, id, px, py, time);
+}
+
+static void ti_up(struct zt_server *server, int32_t id, uint32_t time, bool cancelled) {
+	struct tm_contact *c = g_tm.open ? tm_find(id, false) : NULL;
+	if (c) {
+		c->up = true;
+		c->t_up = now_ms();
+		if (!cancelled && !c->fired && c->far_mm < TM_TAP_MM && (uint32_t)(time - c->t0) < TM_TAP_MS) {
+			tm_tap(server, c->u, c->v);
+		}
+		damage(server);
+	}
+	struct ds_hold *h = ds_held(id);
+	if (h) {
+		h->used = false;	/* a ghost: it never was */
+		if (server->show_touches) {
+			damage(server);
+		}
+		return;
+	}
+	touch_end(server, id, time, cancelled);	/* (nothing, for one the map had) */
+}
+
+/* Drawn last, over everything: the map, and the dots of show_touches. */
+static void touches_draw_(struct zt_server *server);
+static void touches_draw(struct zt_server *server) {
+	touches_draw_(server);
+	if (server->ptr_shown && server->screen_on) {
+		/* the mouse's circle, over everything */
+		if (!g_tm.disc.tex) {
+			tm_dirty(server);
+		}
+		mark_draw(server, &g_tm.disc, server->pointer_x, server->pointer_y, server->ptr_size, server->ptr_alpha);
+	}
+}
+
+static void touches_draw_(struct zt_server *server) {
+	if (g_tm.open && (!server->screen_on || server->locked)) {
+		tm_close(server);
+	}
+	if (g_tm.open) {
+		if (g_tm.drawn_orient != server->orient || g_tm.drawn_accent != server->accent ||
+		    g_tm.drawn_light != shell_light(server) || !g_tm.page.tex) {
+			tm_dirty(server);
+		}
+		float m[16];
+		mat_identity(m);
+		/* all but the nav bar: its back is how the map is left */
+		mat_scale(m, (float)server->width, (float)(server->height - NAV_H));
+		quad(server, GL_TEXTURE_2D, shell_bg_tex(server), m, 1.0f, false, true, 1.0f, 1.0f);
+		if (g_tm.page.tex) {
+			view_begin(server);
+			layer_draw(server, &g_tm.page, 0, 0, 1.0f);
+			view_end(server);
+		}
+		uint32_t now = now_ms();
+		bool fading = false;
+		for (int i = 0; i < MAX_TOUCH; i++) {
+			struct tm_contact *c = &g_tm.c[i];
+			if (!c->used || c->n == 0) {
+				continue;
+			}
+			float a = 1.0f;
+			if (c->up) {
+				uint32_t age = now - c->t_up;
+				if (age >= TM_FADE_MS) {
+					c->used = false;
+					continue;
+				}
+				a = 1.0f - (float)age / TM_FADE_MS;
+				fading = true;
+			}
+			for (int k = 0; k < c->n; k++) {
+				mark_draw(server, &g_tm.disc, c->tx[k], c->ty[k], 6, a * (0.15f + 0.6f * k / c->n));
+			}
+			float ht = tm_hold_t(server, c, now);
+			if (ht >= 0) {
+				/* the hold filling: a disc growing to the spot's size */
+				double full = DS_RADIUS_MM * 2 * ds_ppm(server);
+				mark_draw(server, &g_tm.ring, c->tx[c->n - 1], c->ty[c->n - 1], full + 8, a * 0.5f);
+				mark_draw(server, &g_tm.disc, c->tx[c->n - 1], c->ty[c->n - 1], full * ht, a * 0.9f);
+				if (ht >= 1) {
+					tm_hold(server, c);
+				}
+				fading = true;	/* (frames until it is done) */
+			}
+			struct zt_layer *head = c->in_spot ? &g_tm.ring : &g_tm.disc;
+			mark_draw(server, head, c->tx[c->n - 1], c->ty[c->n - 1], 28, a * 0.9f);
+		}
+		if (fading) {
+			damage(server);
+		}
+		return;
+	}
+	if (!server->show_touches) {
+		return;
+	}
+	if (!g_tm.disc.tex) {
+		tm_dirty(server);
+	}
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		struct touch_point *p = &server->touches[i];
+		if (p->used) {
+			mark_draw(server, &g_tm.disc, p->px, p->py, 22, 0.75f);
+		}
+	}
+	for (int i = 0; i < DS_HELD_MAX; i++) {
+		if (g_ds_hold[i].used) {
+			/* one a dead spot is holding: a ring, not a dot */
+			mark_draw(server, &g_tm.ring, g_ds_hold[i].px, g_ds_hold[i].py, 30, 0.9f);
+		}
+	}
+}
+
 static void touch_down(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, down);
 	struct zt_server *server = device->server;
 	struct wlr_touch_down_event *event = data;
-	double u, v;
-	panel_point(event->x, event->y, &u, &v);
-	touch_begin(server, event->touch_id, u * server->width, v * server->height, event->time_msec);
+	ti_down(server, device->id_base + event->touch_id, event->x, event->y, event->time_msec);
 }
 
 static void touch_motion(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, motion);
 	struct zt_server *server = device->server;
 	struct wlr_touch_motion_event *event = data;
-	double u, v;
-	panel_point(event->x, event->y, &u, &v);
-	touch_update(server, event->touch_id, u * server->width, v * server->height, event->time_msec);
+	ti_motion(server, device->id_base + event->touch_id, event->x, event->y, event->time_msec);
 }
 
 static void touch_up(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, up);
 	struct wlr_touch_up_event *event = data;
-	touch_end(device->server, event->touch_id, event->time_msec, false);
+	ti_up(device->server, device->id_base + event->touch_id, event->time_msec, false);
 }
 
 static void touch_cancel(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, cancel);
 	struct wlr_touch_cancel_event *event = data;
-	touch_end(device->server, event->touch_id, event->time_msec, true);
+	ti_up(device->server, device->id_base + event->touch_id, event->time_msec, true);
 }
 
 static void touch_destroy(struct wl_listener *listener, void *data) {
 	struct zt_touch_device *device = wl_container_of(listener, device, destroy);
+	/* a device unplugged (or a filter's virtual one stopped) mid-touch never
+	 * sends its lifts: left held, its contacts would make every later finger
+	 * the second one of a gesture and the glass would seem dead (2026-11-28) */
+	for (int i = 0; i < MAX_TOUCH; i++) {
+		struct touch_point *p = &device->server->touches[i];
+		if (p->used && p->id >= device->id_base && p->id < device->id_base + TOUCH_ID_SPAN) {
+			touch_end(device->server, p->id, now_ms(), true);
+		}
+	}
 	wl_list_remove(&device->down.link);
 	wl_list_remove(&device->up.link);
 	wl_list_remove(&device->motion.link);
@@ -17462,11 +18591,52 @@ static void touch_destroy(struct wl_listener *listener, void *data) {
 	free(device);
 }
 
+/* The mouse's circle: no cursor is drawn otherwise (the pointer is a finger),
+ * so a mouse moved nowhere to be seen (the owner, 2026-11-28: "show a visible
+ * circle when a mouse is connected with reduced opacity, reduce the size when
+ * pressed left, and increase the size a bit when pressed right, and increase
+ * the opacity"). Points, the circle's width. */
+#define PTR_SIZE	26.0f
+#define PTR_SIZE_LEFT	18.0f
+#define PTR_SIZE_RIGHT	32.0f
+#define PTR_ALPHA	0.35f
+#define PTR_ALPHA_HELD	0.75f
+#define PTR_MS		120
+static void ptr_target(struct zt_server *server) {
+	float size = server->ptr_buttons & 1 ? PTR_SIZE_LEFT : server->ptr_buttons & 2 ? PTR_SIZE_RIGHT : PTR_SIZE;
+	float alpha = server->ptr_buttons ? PTR_ALPHA_HELD : PTR_ALPHA;
+	animate(server, &server->ptr_size, size, PTR_MS, 0, false);
+	animate(server, &server->ptr_alpha, alpha, PTR_MS, 0, false);
+}
+
+static void ptr_show(struct zt_server *server, void *dev) {
+	server->ptr_dev = dev;
+	if (!server->ptr_shown) {
+		server->ptr_shown = true;
+		server->ptr_size = PTR_SIZE;
+		server->ptr_alpha = PTR_ALPHA;
+		ptr_target(server);
+	}
+	damage(server);
+}
+
+static void ptr_hide(struct zt_server *server) {
+	if (server->ptr_shown) {
+		server->ptr_shown = false;
+		server->ptr_buttons = 0;
+		damage(server);
+	}
+}
+
 static void pointer_moved(struct zt_server *server, uint32_t time) {
 	server->pointer_x = server->pointer_x < 0 ? 0 : server->pointer_x > server->width ? server->width : server->pointer_x;
 	server->pointer_y = server->pointer_y < 0 ? 0 : server->pointer_y > server->height ? server->height : server->pointer_y;
 	if (server->pointer_down) {
 		touch_update(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, time);
+	}
+	phys_to_view(server, server->pointer_x, server->pointer_y, &server->ptr_vx, &server->ptr_vy);
+	if (desk_input_on(server)) {
+		desk_hover(server);
 	}
 }
 
@@ -17479,6 +18649,7 @@ static void pointer_motion(struct wl_listener *listener, void *data) {
 	server->pointer_x += du / server->scale;
 	server->pointer_y += dv / server->scale;
 	pointer_moved(server, event->time_msec);
+	ptr_show(server, device);
 }
 
 static void pointer_motion_absolute(struct wl_listener *listener, void *data) {
@@ -17490,23 +18661,42 @@ static void pointer_motion_absolute(struct wl_listener *listener, void *data) {
 	server->pointer_x = u * server->width;
 	server->pointer_y = v * server->height;
 	pointer_moved(server, event->time_msec);
+	ptr_show(server, device);
+}
+
+/* A mouse button, from a mouse or the control pipe's "pointerbtn" */
+static void pointer_button_do(struct zt_server *server, void *device, uint32_t button, bool pressed, uint32_t time) {
+	int bit = button == BTN_LEFT ? 1 : button == BTN_RIGHT ? 2 : 0;
+	if (bit) {
+		server->ptr_buttons = pressed ? server->ptr_buttons | bit : server->ptr_buttons & ~bit;
+		ptr_show(server, device);
+		ptr_target(server);
+	}
+	if ((button == BTN_SIDE || button == BTN_BACK) && desk_input_on(server)) {
+		/* Tablet and Desktop Modes: the mouse's back button is back */
+		if (pressed && !server->locked && !server->auth_active) {
+			wlr_log(WLR_INFO, "desk: mouse back");
+			nav_activate(server, NAV_BACK);
+		}
+		return;
+	}
+	if (button != BTN_LEFT) {
+		return;
+	}
+	if (pressed && !server->pointer_down) {
+		server->pointer_down = true;
+		touch_begin(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, time);
+	} else if (!pressed && server->pointer_down) {
+		server->pointer_down = false;
+		touch_end(server, POINTER_TOUCH_ID, time, false);
+	}
 }
 
 static void pointer_button(struct wl_listener *listener, void *data) {
 	struct zt_pointer_device *device = wl_container_of(listener, device, button);
 	struct wlr_pointer_button_event *event = data;
-	struct zt_server *server = device->server;
-	if (event->button != BTN_LEFT) {
-		return;
-	}
-	bool pressed = event->state == WL_POINTER_BUTTON_STATE_PRESSED;
-	if (pressed && !server->pointer_down) {
-		server->pointer_down = true;
-		touch_begin(server, POINTER_TOUCH_ID, server->pointer_x, server->pointer_y, event->time_msec);
-	} else if (!pressed && server->pointer_down) {
-		server->pointer_down = false;
-		touch_end(server, POINTER_TOUCH_ID, event->time_msec, false);
-	}
+	pointer_button_do(device->server, device, event->button,
+		event->state == WL_POINTER_BUTTON_STATE_PRESSED, event->time_msec);
 }
 
 static void tablet_axis(struct wl_listener *listener, void *data) {
@@ -17551,9 +18741,15 @@ static void tablet_destroy(struct wl_listener *listener, void *data) {
 
 static void pointer_destroy(struct wl_listener *listener, void *data) {
 	struct zt_pointer_device *device = wl_container_of(listener, device, destroy);
+	if (device->server->ptr_dev == device) {
+		device->server->ptr_dev = NULL;
+		ptr_hide(device->server);	/* (that mouse unplugged) */
+	}
 	wl_list_remove(&device->motion.link);
 	wl_list_remove(&device->motion_absolute.link);
 	wl_list_remove(&device->button.link);
+	wl_list_remove(&device->axis.link);
+	wl_list_remove(&device->frame.link);
 	wl_list_remove(&device->destroy.link);
 	free(device);
 }
@@ -17568,7 +18764,12 @@ static void pointer_destroy(struct wl_listener *listener, void *data) {
  * It goes through the same code as the touchscreen, which is what makes the
  * shell testable over ssh.
  */
+#include "desk/desk-mode.c"
+#include "desk/desk-tiling.c"
+#include "desk/desk-status.c"
+
 static void ctl_command(struct zt_server *server, char *line) {
+	if (desk_ctl(server, line)) return;
 	int id;
 	double x, y;
 	uint32_t t = now_ms();
@@ -17578,6 +18779,31 @@ static void ctl_command(struct zt_server *server, char *line) {
 		touch_update(server, 1000 + id, x, y, t);
 	} else if (sscanf(line, "up %d", &id) == 1) {
 		touch_end(server, 1000 + id, t, false);
+	} else if (sscanf(line, "raw down %d %lf %lf", &id, &x, &y) == 3) {
+		/* raw down|move|up ID U V: a touchscreen's contact, in the panel's own
+		 * 0..1 (through the dead spots and the touch map, as a finger is) */
+		ti_down(server, 9000 + id, x, y, t);
+	} else if (sscanf(line, "raw move %d %lf %lf", &id, &x, &y) == 3) {
+		ti_motion(server, 9000 + id, x, y, t);
+	} else if (sscanf(line, "raw up %d", &id) == 1) {
+		ti_up(server, 9000 + id, t, false);
+	} else if (!strcmp(line, "nav back")) {
+		nav_activate(server, NAV_BACK);	/* as the nav bar's back pressed */
+	} else if (!strcmp(line, "touchmap open")) {
+		tm_open(server);
+	} else if (!strcmp(line, "touchmap close")) {
+		tm_close(server);
+	} else if (!strcmp(line, "deadspots clear")) {
+		/* Settings' "turn all spots back on" */
+		g_ds_n = 0;
+		memset(g_ds_hold, 0, sizeof(g_ds_hold));
+		ds_save();
+		wlr_log(WLR_INFO, "touch: every dead spot switched back on");
+		if (g_tm.open) tm_dirty(server);
+	} else if (!strcmp(line, "deadspots reload")) {
+		ds_load();
+		memset(g_ds_hold, 0, sizeof(g_ds_hold));
+		if (g_tm.open) tm_dirty(server);
 	} else if (sscanf(line, "tap %lf %lf", &x, &y) == 2) {
 		touch_begin(server, 1999, x, y, t);
 		touch_end(server, 1999, t + 30, false);
@@ -17790,6 +19016,21 @@ static void ctl_command(struct zt_server *server, char *line) {
 				app_ready(server, t);
 			}
 		}
+	} else if (strcmp(line, "anims") == 0) {
+		/* what is animating now (a value in the server: its offset there) */
+		uint32_t t = now_ms();
+		for (int i = 0; i < MAX_ANIMS; i++) {
+			struct zt_anim *an = &server->anims[i];
+			if (!an->active) {
+				continue;
+			}
+			ptrdiff_t off = (char *)an->value - (char *)server;
+			bool in = off >= 0 && off < (ptrdiff_t)sizeof(*server);
+			wlr_log(WLR_INFO, "anims: %d %s%td %p %.2f->%.2f %u/%u ms%s", i, in ? "server+" : "",
+				in ? off : (ptrdiff_t)0, (void *)an->value, an->from, an->to, t - an->start,
+				an->duration, an->queued ? " queued" : "");
+		}
+		wlr_log(WLR_INFO, "anims: moving=%d screen_on=%d", server->moving, server->screen_on);
 	} else if (strcmp(line, "clock") == 0) {
         clock_tick(server);
         damage(server);
@@ -18367,6 +19608,13 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		return;
 	}
 	activity(server);
+	if (desk_input_on(server) && desk_key(server, event->keycode, event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) return;
+	if (g_tm.open && (nav == NAV_BACK || event->keycode == KEY_ESC)) {
+		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+			tm_close(server);	/* back leaves the touch map */
+		}
+		return;
+	}
 	if (nav >= 0) {
 		wlr_log(WLR_INFO, "nav: key %u %s", event->keycode,
 			event->state == WL_KEYBOARD_KEY_STATE_PRESSED ? "down" : "up");
@@ -18445,6 +19693,8 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 		struct zt_touch_device *touch = calloc(1, sizeof(*touch));
 		touch->server = server;
 		touch->touch = wlr_touch_from_input_device(device);
+		static int32_t touch_devices;
+		touch->id_base = TOUCH_ID_SPAN * ++touch_devices;
 		touch->down.notify = touch_down;
 		wl_signal_add(&touch->touch->events.down, &touch->down);
 		touch->up.notify = touch_up;
@@ -18466,6 +19716,10 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 		wl_signal_add(&pointer->pointer->events.motion_absolute, &pointer->motion_absolute);
 		pointer->button.notify = pointer_button;
 		wl_signal_add(&pointer->pointer->events.button, &pointer->button);
+		pointer->axis.notify = pointer_axis;	/* the wheel (desk/desk-mode.c) */
+		wl_signal_add(&pointer->pointer->events.axis, &pointer->axis);
+		pointer->frame.notify = pointer_frame;
+		wl_signal_add(&pointer->pointer->events.frame, &pointer->frame);
 		pointer->destroy.notify = pointer_destroy;
 		wl_signal_add(&device->events.destroy, &pointer->destroy);
 		wlr_log(WLR_INFO, "pointer, used as a finger: %s", device->name);
@@ -18950,7 +20204,7 @@ static bool plane_pick(struct zt_server *server, struct zt_toplevel *app, const 
 	if (!app_covers || !app || !app->mapped) PLANE_NO("no app at rest in front");
 	if (server->peek > 0.001f || server->shade_h > 0.5f || server->splash ||
 			server->sensorhub_fail_screen || server->osk_slide > 0.003f || server->hyper_t > 0.003f ||
-			server->locked || server->lock_y > 1.0f - server->height || server->call_over_lock ||
+			server->locked || server->lock_y > 1.0f - view_h(server) || server->call_over_lock ||
 
 			server->switch_t > 0.001f || server->keypop) {
 		PLANE_NO("something of the shell's over the app");
@@ -20276,6 +21530,9 @@ static void rot_snapshot_draw(struct zt_server *server) {
  * its window), or the one being launched (by its command); else Start, which
  * may. An app swinging out leaves Start in front. */
 static bool rot_front_turns(struct zt_server *server) {
+	if (desk_chosen(server)) {
+		return true;	/* Desktop Mode: no app turns the screen upright */
+	}
 	if (server->shown) {
 		return app_turns(server->shown);
 	}
@@ -20298,8 +21555,9 @@ static int rot_target_urgent(struct zt_server *server, bool *urgent) {
 	} else if (server->rotation_enabled && !server->rotation_lock && server->orient_sensor >= 0) {
 		want = server->orient_sensor;
 	}
-	if (want != 0 && (server->width <= 0 || !server->screen_on || server->locked ||
-			server->lock_y > 1.0f - server->height || server->splash || !server->boot_logo_done ||
+	/* (on a turned panel, a tablet, the lock turns with the rest) */
+	if (want != 0 && (server->width <= 0 || !server->screen_on ||
+			(!g_panel_turn && (server->locked || server->lock_y > 1.0f - view_h(server))) || server->splash || !server->boot_logo_done ||
 			server->boot_logo_stage || server->sensorhub_fail_screen || retro_on(server) ||
 			server->call_over_lock || server->switcher || server->switch_t > 0.001f)) {
 		want = 0;	/* (the portrait switcher only opens upright) */
@@ -20502,6 +21760,17 @@ static void rot_relayout(struct zt_server *server) {
 	/* (the switcher's titles are made each time it opens; it is upright here) */
 	server->notes_dirty = true;	/* the action centre is laid out anew when it is next pulled */
 	draw_status(server);	/* and the clock as two lines, for the turned bar */
+	/* the lock is laid out in the view (landscape on a turned panel): again
+	 * at the new size, and put off the new top while it is not up */
+	if (server->lock_layer.tex && !retro_on(server)) {
+		if (!server->locked && !animating(server, &server->lock_y)) {
+			server->lock_y = (float)-view_h(server);
+		}
+		draw_lock(server);
+		if (server->pc_pad) {
+			draw_pc(server);
+		}
+	}
 	server->moving = true;	/* the list's rows near the screen, over the next frames */
 }
 
@@ -20526,9 +21795,11 @@ static void rot_cancel_touches(struct zt_server *server) {
 	}
 }
 
-/* The turn itself, from the frozen picture: ROT_MS_90 or ROT_MS_180, exactly
- * (not stretched by Settings' animation speed as animate() would; only the
- * developer's slow motion still applies). */
+/* The turn itself, from the frozen picture: ROT_MS_90 or ROT_MS_180 at
+ * Settings' animation speed, like every other motion (it used to run at
+ * exactly these, so at the default 75 % the turn and everything after it
+ * in landscape was a third quicker than the same motion upright: the
+ * owner, 2026-11-28, "the animations in landscape are faster"). */
 static void rot_turn_start(struct zt_server *server) {
 	float span = fabsf(rot_ang(server->orient) - rot_ang(server->rot_from));
 	uint32_t ms = span > 135.0f ? ROT_MS_180 : ROT_MS_90;
@@ -20539,12 +21810,6 @@ static void rot_turn_start(struct zt_server *server) {
 	server->rot_phase = ROT_TURN;
 	server->rot_t = 0.0f;
 	animate(server, &server->rot_t, 1.0f, ms, 0, true);
-	for (int i = 0; i < MAX_ANIMS; i++) {
-		if (server->anims[i].active && server->anims[i].value == &server->rot_t) {
-			server->anims[i].duration = ms * (server->slow_motion ? 5 : 1);
-			break;
-		}
-	}
 	rot_frame_turn(server);
 }
 
@@ -20577,6 +21842,10 @@ static void rot_apply(struct zt_server *server, int to, bool turn) {
 	server->rot_h0 = (float)area_h(server);
 	server->orient = to;
 	server->rot_phase = turn ? ROT_FREEZE : ROT_IDLE;
+	if (g_panel_turn && !server->shown && server->leaving && !animating(server, &server->app_alpha)) {
+		server->leaving = NULL;	/* (an upright app gone home: in the turn's picture now) */
+		server->app_alpha = 0.0f;
+	}
 	server->rot_t = 0.0f;
 	double relayout0 = ftrace_clock();
 	rot_relayout(server);
@@ -20651,8 +21920,17 @@ static void rot_step(struct zt_server *server) {
 			now_ms() - rot_wait_since);
 	}
 	rot_wait_since = 0;
-	bool covered = !server->screen_on || (server->locked && server->lock_y >= -0.5f) ||
+	/* (on a turned panel, a tablet, the lock turns with the rest: not
+	 * covered by it; and the orientation found as the shell starts is
+	 * turned to, not jumped to, once the boot splash is gone: the owner,
+	 * 2026-11-28, "check the orientation when the shell is booting up, and
+	 * smoothly switch the modes from portrait to landscape") */
+	bool covered = !server->screen_on || (!g_panel_turn && server->locked && server->lock_y >= -0.5f) ||
 		server->splash || server->sensorhub_fail_screen;
+	if (g_panel_turn && !covered && server->rot_instant) {
+		wlr_log(WLR_INFO, "rotation: `instant` not taken on a turned panel: it turns");
+		server->rot_instant = false;
+	}
 	if (server->rot_instant && !covered) {
 		/* The sensor's `instant` (its first decision after it was switched
 		 * on or the screen came on) can come long after, the phone picked up
@@ -20718,8 +21996,8 @@ static void scissor_view_box(struct zt_server *server, float x0, float x1, float
 	d = d < c ? c : d > vh ? vh : d;
 	int r[4];	/* on the glass: x, y (row 0 the top), w, h */
 	switch (server->orient) {
-	case 90: r[0] = o->width - d; r[1] = a; r[2] = d - c; r[3] = b - a; break;
-	case 270: r[0] = c; r[1] = o->height - b; r[2] = d - c; r[3] = b - a; break;
+	case 90: r[0] = OUT_W(o) - d; r[1] = a; r[2] = d - c; r[3] = b - a; break;
+	case 270: r[0] = c; r[1] = OUT_H(o) - b; r[2] = d - c; r[3] = b - a; break;
 	default: r[0] = a; r[1] = c; r[2] = b - a; r[3] = d - c; break;
 	}
 	if (base && base->on) {
@@ -20768,7 +22046,7 @@ static void shade_sheet_draw(struct zt_server *server, bool shade_folded) {
 			layer_draw(server, &server->peek_layer, x0, 0, 1.0f);
 		}
 		double win_top = server->note_top, win_end = server->note_top + server->note_view;
-		if (win_end > win_top) {
+		if (win_end > win_top && server->desk_shade_entry < 0) {	/* desk: no notifications under an entry */
 			scissor_view_box(server, c0, c1, (float)win_top, (float)win_end, NULL);
 			for (int k = 0; k < server->n_notes; k++) {
 				struct zt_layer *layer = &server->note_layer[k];
@@ -20780,7 +22058,7 @@ static void shade_sheet_draw(struct zt_server *server, bool shade_folded) {
 			}
 			scissor_view_box(server, c0, c1, 0.0f, h, NULL);
 		}
-		for (int i = 0; i < 8; i++) {
+		for (int i = 0; i < 8 && !desk_shade_info_draw(server); i++) {	/* desk: or the entry's data */
 			struct zt_layer *layer = &server->shade_tile_layer[i];
 			double x, y, tw, th;
 			shade_tile_rect(server, i, &x, &y, &tw, &th);
@@ -21000,6 +22278,7 @@ static void cf_draw(struct zt_server *server, float page_dx) {
  * turned toward Start, each icon with its light edge; growing in as the
  * rail comes (rail_t), one thrown aside following the finger. */
 static void rail_draw(struct zt_server *server, float page_dx) {
+	if (desk_on(server)) return;	/* (Desktop Mode: the right strip has the apps) */
 	float a = server->split_t * server->rail_t;
 	if (!start_land(server) || a <= 0.003f || server->cf_n <= 0) {
 		return;
@@ -21078,25 +22357,34 @@ static void cf_divider_draw(struct zt_server *server, float page_dx) {
  * launch is unchanged; an upright-only app from landscape is not flipped: the
  * screen turns upright and it opens as upright apps do. Going back to Start
  * is the usual return (the app swings out, the tiles turn in). */
+/* one flip, at Settings' animation speed (lf_begin). Made as long as the
+ * whole upright launch it stands for (tiles out, gap, swing in) it took
+ * near two seconds: the owner, 2026-11-28, "the landscape launch speed is
+ * too slow its like 50% mode now" */
 #define LAUNCH_MS		380
 #define LAUNCH_FLIP_DEG		180.0f
 #define LAUNCH_FLIP_DIR		(-1.0f)
-#define LAUNCH_XFADE_MS		150
+#define LAUNCH_XFADE_MS		300	/* the splash into the app: at 150 it read as a blip, not a fade (the owner, 2026-11-28) */
 #define LAUNCH_FADE		0.85f	/* how far the rest of Start fades */
 #define LAUNCH_RECEDE		0.05f	/* and shrinks back */
 #define LAUNCH_ICON		0.30f	/* the splash's icon, of the box's smaller side */
 #define LAUNCH_ICON_PT		96	/* made this big */
-#define LAUNCH_BEZIER_X1	0.2f
-#define LAUNCH_BEZIER_Y1	0.0f
-#define LAUNCH_BEZIER_X2	0.0f
-#define LAUNCH_BEZIER_Y2	1.0f
+/* (LAUNCH_BEZIER_*: with APP_OUT_MS, at the top: Desktop Mode uses the curve too) */
 #define LAUNCH_HOLD_MS		1000	/* a window that has not redrawn at its size by then: shown fitted */
 
 /* Whether the app can be shown as itself: drawn, ready, and at the size it
- * was asked for (not still its portrait shape) */
+ * was asked for (not still its portrait shape). Its first frame on a cold
+ * start can still be of its own shape, narrower than asked: taken as ready,
+ * the splash at the flip's end jumped to that narrow, tall box (the owner,
+ * 2026-11-28, "the app icon and the red background glitches"), so a frame
+ * narrower than sent_w keeps the splash (a wider one is as app_fit shows) */
 static bool lf_ready(struct zt_server *server, struct zt_toplevel *app) {
-	return app && app->mapped && app->commit_ms && !app->awaiting && !app->rot_pending &&
-		app->conf_orient == server->orient;
+	if (!app || !app->mapped || !app->commit_ms || app->awaiting || app->rot_pending ||
+			app->conf_orient != server->orient) {
+		return false;
+	}
+	int gw = app->xdg_toplevel->base->geometry.width;
+	return app->sent_w <= 0 || gw <= 0 || gw >= app->sent_w - 2;
 }
 
 /* A part of a window's frame of the box's shape, from its top (centred
@@ -21154,6 +22442,7 @@ static void lf_begin(struct zt_server *server, int kind, int index, float x, flo
 	bool drawn = lf_ready(server, live);
 	server->lf_splash = drawn ? 0.0f : 1.0f;	/* (the stand-in: the window's picture, or the splash) */
 	server->lf_hold_ms = 0;
+	server->lf_cold = !drawn && !(live && live->mapped);
 	anim_stop(server, &server->lf_splash);
 	if (!drawn && icon) {
 		/* the splash's icon, white, made now (not per frame) */
@@ -21167,13 +22456,9 @@ static void lf_begin(struct zt_server *server, int kind, int index, float x, flo
 	lf_adopt(server);
 	server->lf_t = 0.0f;
 	anim_stop(server, &server->lf_t);
+	/* at Settings' animation speed, as the upright launch is (it ran at
+	 * exactly LAUNCH_MS, a third quicker at the default 75 %) */
 	animate(server, &server->lf_t, 1.0f, LAUNCH_MS, 0, true);
-	for (int i = 0; i < MAX_ANIMS; i++) {
-		if (server->anims[i].active && server->anims[i].value == &server->lf_t) {
-			server->anims[i].duration = LAUNCH_MS * (server->slow_motion ? 5 : 1);	/* (exactly) */
-			break;
-		}
-	}
 	wlr_log(WLR_INFO, "launch flip from %s %d%s", kind == LF_TILE ? "tile" : kind == LF_ITEM ? "row" :
 		kind == LF_ICON ? "rail icon" : kind == LF_CARD ? "card" : "the middle",
 		index, drawn ? " to its window" : live && live->mapped ? ", its picture until it redraws at its size" :
@@ -21189,8 +22474,8 @@ static void lf_end(struct zt_server *server) {
 	}
 	server->lf_on = false;
 	server->alpha_mul = 1.0f;
-	if (server->shown) {
-		snap(server, &server->start_t, 1.0f);	/* Start is behind the app now */
+	if (server->shown && !desk_on(server)) {
+		snap(server, &server->start_t, 1.0f);	/* Start is behind the app now (Desktop Mode: beside it) */
 	}
 	damage(server);
 }
@@ -21198,6 +22483,102 @@ static void lf_end(struct zt_server *server) {
 static int lf_timer_fired(void *data) {
 	damage(data);	/* (lf_step looks at the hold again) */
 	return 0;
+}
+
+/* ---- an upright app from landscape: its splash through the turn -----------
+ *
+ * On a turned panel (the tablet) an app that is only laid out upright,
+ * opened from landscape Start, turns the screen upright at once. The turn
+ * used to run under the portrait turnstile, the app appearing half way
+ * round (the owner, 2026-11-28: "it should not rush the rotation, until the
+ * rotation finishes it should show the icon splash then fade into the
+ * application"). Now the new layout under the turning picture of Start is
+ * the app's splash (its tile's colour, its icon), the turn at its own speed
+ * (ROT_MS_90); once it is over and the app has drawn, the splash fades into
+ * it (LAUNCH_XFADE_MS). A window that has not drawn LAUNCH_HOLD_MS after
+ * the turn is shown as it is. */
+static void ts_begin(struct zt_server *server, uint32_t color, const char *icon, const char *label) {
+	server->ts_on = true;
+	server->ts_color = color;
+	server->ts_hold_ms = 0;
+	anim_stop(server, &server->ts_alpha);
+	server->ts_alpha = 1.0f;
+	if (icon) {
+		cairo_t *cr;
+		struct zt_buffer *buffer = zt_buffer_create(server, LAUNCH_ICON_PT, LAUNCH_ICON_PT, &cr);
+		cairo_set_source_rgb(cr, 1, 1, 1);
+		draw_glyph(server, cr, icon, label ? label : "", LAUNCH_ICON_PT / 2.0, LAUNCH_ICON_PT / 2.0,
+			LAUNCH_ICON_PT * 0.8);
+		zt_buffer_show(server, &server->lf_icon, buffer, cr, LAUNCH_ICON_PT, LAUNCH_ICON_PT);
+	}
+	wlr_log(WLR_INFO, "launch: upright app from landscape: its splash through the turn");
+	damage(server);
+}
+
+static void ts_step(struct zt_server *server) {
+	if (!server->ts_on || animating(server, &server->ts_alpha)) {
+		return;
+	}
+	if (server->ts_alpha <= 0.003f) {
+		server->ts_on = false;
+		wlr_log(WLR_INFO, "launch: turned, splash faded into '%s'", server->shown ? app_name(server->shown) : "?");
+		damage(server);
+		return;
+	}
+	if (server->rot_phase != ROT_IDLE || server->orient % 180 != 0) {
+		return;	/* still turning: the splash stays */
+	}
+	struct zt_toplevel *app = server->shown;
+	if (!app && !server->pending_command[0]) {
+		server->ts_on = false;	/* (nothing coming) */
+		return;
+	}
+	bool window = app && !server->pending_command[0] && app->mapped && app->commit_ms && !app->awaiting;
+	if (!window || app->rot_pending) {
+		uint32_t now = now_ms();
+		if (!server->ts_hold_ms) {
+			server->ts_hold_ms = now | 1;
+			if (!server->lf_timer) {
+				server->lf_timer = wl_event_loop_add_timer(server->loop, lf_timer_fired, server);
+			}
+			if (server->lf_timer) {
+				wl_event_source_timer_update(server->lf_timer, LAUNCH_HOLD_MS + 20);
+			}
+		}
+		if (!window || now - server->ts_hold_ms < LAUNCH_HOLD_MS) {
+			return;
+		}
+	}
+	animate(server, &server->ts_alpha, 0.0f, LAUNCH_XFADE_MS, 0, false);
+}
+
+/* in the view frame, over the app: only once laid out upright (the frame
+ * copied for the turn is Start's) */
+static void ts_draw(struct zt_server *server) {
+	if (!server->ts_on || server->orient % 180 != 0 || server->rot_phase == ROT_SNAP) {
+		return;
+	}
+	float a = server->ts_alpha, bw = (float)area_w(server), bh = (float)area_h(server), m[16];
+	mat_identity(m);
+	mat_translate(m, (float)area_x(server), (float)area_y(server) - server->app_lift);
+	float pre[16];
+	memcpy(pre, m, sizeof(pre));
+	mat_scale(m, bw, bh);
+	float tint[3] = { server->tint[0], server->tint[1], server->tint[2] };
+	uint32_t c = server->ts_color;
+	server->tint[0] = tint[0] * ((c >> 16) & 0xff) / 255.0f;
+	server->tint[1] = tint[1] * ((c >> 8) & 0xff) / 255.0f;
+	server->tint[2] = tint[2] * (c & 0xff) / 255.0f;
+	quad(server, GL_TEXTURE_2D, server->white_tex, m, a, false, false, 1.0f, 1.0f);
+	memcpy(server->tint, tint, sizeof(tint));
+	struct zt_layer *l = &server->lf_icon;
+	if (l->tex && l->tw && l->th) {
+		float is = fminf(bw, bh) * LAUNCH_ICON;
+		memcpy(m, pre, sizeof(m));
+		mat_translate(m, bw / 2 - is / 2, bh / 2 - is / 2);
+		mat_scale(m, is, is);
+		quad(server, GL_TEXTURE_2D, l->tex, m, a, true, false, (float)l->pw / l->tw, (float)l->ph / l->th);
+	}
 }
 
 /* At the start of a frame: the flip over, its stand-in (the splash, or the
@@ -21212,7 +22593,7 @@ static void lf_step(struct zt_server *server) {
 	if (!lf_ready(server, app)) {
 		uint32_t now = now_ms();
 		if (!server->lf_hold_ms) {
-			server->lf_hold_ms = now | 1;
+			server->lf_hold_ms = now ? now : 1;	/* (now | 1 could be a ms ahead: now - it wrapped, and the hold was given up at once) */
 			if (!server->lf_timer) {
 				server->lf_timer = wl_event_loop_add_timer(server->loop, lf_timer_fired, server);
 			}
@@ -21225,8 +22606,9 @@ static void lf_step(struct zt_server *server) {
 			return;	/* held: the splash or the picture stays */
 		}
 		if (server->lf_splash > 0.003f && !animating(server, &server->lf_splash)) {
-			wlr_log(WLR_INFO, "launch: '%s' late: not redrawn at its size %u ms after the flip; shown as it is",
-				app_name(app), now - server->lf_hold_ms);
+			wlr_log(WLR_INFO, "launch: '%s' late: not redrawn at its size %u ms after the flip (%dx%d, asked %dx%d); shown as it is",
+				app_name(app), now - server->lf_hold_ms, app->xdg_toplevel->base->geometry.width,
+				app->xdg_toplevel->base->geometry.height, app->sent_w, app->sent_h);
 		}
 	}
 	if (server->lf_splash > 0.003f) {
@@ -21247,13 +22629,38 @@ static void lf_draw(struct zt_server *server, struct zt_toplevel *app, struct ap
 	float e = lf_e(server);
 	bool ready = lf_ready(server, app);
 	bool window = app && app->mapped && app->commit_ms && !app->awaiting;
+	/* A cold start turns over to its splash and keeps it to the end of
+	 * the turn, however early its window comes: only then is the splash
+	 * cross-faded into it (lf_step). Its first frame used to replace the
+	 * splash mid-turn, and the box's end jump to the window's place (the
+	 * owner, 2026-11-28: "it should not rush the rotation, until the
+	 * rotation finishes it should show the icon splash then fade into
+	 * the application"). */
+	if (server->lf_cold && animating(server, &server->lf_t)) {
+		ready = window = false;
+	}
 	/* where it ends: the window's place once it is drawn at its size, else
 	 * the apps' area (never a mis-sized window's shape) */
 	float x1 = (float)area_x(server), y1 = (float)area_y(server) - server->app_lift;
 	float w1 = (float)area_w(server), h1 = (float)area_h(server);
+	float dbox[4];
+	bool desk = desk_lf_box(server, app, dbox);	/* Desktop Mode: its column */
+	if (desk) {
+		x1 = dbox[0];
+		y1 = dbox[1] - server->app_lift;
+		w1 = dbox[2];
+		h1 = dbox[3];
+	}
 	struct wlr_box *g = app && app->mapped ? &app->xdg_toplevel->base->geometry : NULL;
 	bool given_up = !ready && window && server->lf_splash < 0.999f;	/* (late: shown as it is) */
-	if ((ready || given_up) && g && g->width > 0 && g->height > 0) {
+	if (desk && (ready || given_up) && g && g->width > 0 && g->height > 0) {
+		double dx, fit = desk_fit(server, app, dbox[2], &dx);
+		x1 = (float)(dbox[0] + dx);
+		w1 = (float)(g->width * fit);
+		h1 = (float)(g->height * fit);
+		draw->fit = fit;
+		draw->x = x1;
+	} else if ((ready || given_up) && g && g->width > 0 && g->height > 0) {
 		double dx, fit = app_draw_fit(server, app, &dx);
 		x1 = (float)(area_x(server) + dx);
 		w1 = (float)(g->width * fit);
@@ -21344,7 +22751,7 @@ static void lf_draw(struct zt_server *server, struct zt_toplevel *app, struct ap
 			wlr_xdg_surface_for_each_surface(app->xdg_toplevel->base, draw_app_surface, &d);
 		}
 		float splash = live ? server->lf_splash : 1.0f;
-		struct zt_toplevel *pic = window ? app : server->lf_card && server->lf_card->mapped &&
+		struct zt_toplevel *pic = server->lf_cold ? NULL : window ? app : server->lf_card && server->lf_card->mapped &&
 			server->lf_card->commit_ms ? server->lf_card : NULL;
 		if (splash > 0.003f && pic) {
 			/* the stand-in: the window's own picture, of the box's shape
@@ -21382,6 +22789,7 @@ static void lf_draw(struct zt_server *server, struct zt_toplevel *app, struct ap
 /* The status bar, drawn on the glass: as one picture upright, else each
  * glyph group turned about its own middle by `angle` (the clock as two lines
  * past 45 degrees, the two cross-fading). */
+static float g_cell_fit = 1.0f;	/* a turned glyph group's own scale (status_cell_fit) */
 static void bar_cell_quad(struct zt_server *server, struct zt_layer *layer, float x0, float y0,
 		float x1, float y1, float cx, float cy, float angle, float alpha) {
 	x0 = fmaxf(x0, 0.0f);
@@ -21395,6 +22803,7 @@ static void bar_cell_quad(struct zt_server *server, struct zt_layer *layer, floa
 	mat_identity(m);
 	mat_translate(m, cx, cy);
 	mat_rotate_z(m, angle);
+	mat_scale(m, g_cell_fit, g_cell_fit);
 	mat_translate(m, -w / 2, -h / 2);
 	mat_scale(m, w, h);
 	server->uv_off[0] = x0 * (float)layer->pw / (float)layer->w / (float)layer->tw;
@@ -21405,30 +22814,55 @@ static void bar_cell_quad(struct zt_server *server, struct zt_layer *layer, floa
 	server->uv_off[0] = server->uv_off[1] = 0;
 }
 
+static void status_cells_draw(struct zt_server *server, bool lock, float angle, float alpha);
+/* Turned, the row is a strip as thick as the bar: each glyph group at most
+ * the Wi-Fi glyph's size (its longer side), so the wide battery does not
+ * stick out past the strip (the owner: "get every icon the same size as the
+ * wifi icon when rotated"). The clock is two lines of its own. */
+static float status_cell_fit(struct zt_server *server, bool lock, int k) {
+	__typeof__(server->st_cell[0]) *c = lock ? server->lock_st_cell : server->st_cell;
+	if (k == ST_CLOCK || k == ST_WIFI || !c[ST_WIFI].on || !c[k].on) {
+		return 1.0f;
+	}
+	float wifi = fmaxf(c[ST_WIFI].x1 - c[ST_WIFI].x0, c[ST_WIFI].y1 - c[ST_WIFI].y0);
+	float own = fmaxf(c[k].x1 - c[k].x0, c[k].y1 - c[k].y0);
+	return own > wifi && own > 0 ? wifi / own : 1.0f;
+}
 static void status_bar_draw(struct zt_server *server, float angle) {
-	if (fabsf(angle) < 0.01f || retro_on(server)) {
+	if ((fabsf(angle) < 0.01f && !desk_on(server)) || retro_on(server)) {
 		layer_draw(server, &server->status_layer, 0, 0, 1.0f);
 		return;
 	}
-	struct zt_layer *l = &server->status_layer;
+	status_cells_draw(server, false, angle, 1.0f);
+	if (desk_on(server)) desk_switcher_draw(server, angle);	/* desk: the virtual desktops */
+}
+
+/* The status row's glyph groups each turned about its own middle: Start's
+ * (status_layer, st_cell) or the lock's (lock_status_layer, lock_st_cell). */
+static void status_cells_draw(struct zt_server *server, bool lock, float angle, float alpha) {
+	struct zt_layer *l = lock ? &server->lock_status_layer : &server->status_layer;
+	__typeof__(server->st_cell[0]) *cells = lock ? server->lock_st_cell : server->st_cell;
 	float lean = fminf(fabsf(angle), 180.0f - fabsf(angle));	/* from upright, either way */
 	float two = smooth01((lean - 30.0f) / 30.0f);	/* the two-line clock's share */
 	for (int k = 0; k < ST_CELLS; k++) {
-		if (!server->st_cell[k].on) {
+		if (!cells[k].on) {
 			continue;
 		}
-		float x0 = server->st_cell[k].x0, y0 = server->st_cell[k].y0;
-		float x1 = server->st_cell[k].x1, y1 = server->st_cell[k].y1;
+		float x0 = cells[k].x0, y0 = cells[k].y0;
+		float x1 = cells[k].x1, y1 = cells[k].y1;
 		float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+		if (desk_on(server) && !lock && desk_status_cell_draw(server, l, k, x0, y0, x1, y1, cx, cy, angle, alpha)) continue;	/* desk: leaned */
 		if (k == ST_CLOCK) {
-			bar_cell_quad(server, l, x0, y0, x1, y1, cx, cy, angle, 1.0f - two);
+			bar_cell_quad(server, l, x0, y0, x1, y1, cx, cy, angle, (1.0f - two) * alpha);
 			struct zt_layer *c2 = &server->status_clock2;
 			if (two > 0.003f && c2->tex) {
-				bar_cell_quad(server, c2, 0, 0, (float)c2->w, (float)c2->h, cx, cy, angle, two);
+				bar_cell_quad(server, c2, 0, 0, (float)c2->w, (float)c2->h, cx, cy, angle, two * alpha);
 			}
 			continue;
 		}
-		bar_cell_quad(server, l, x0, y0, x1, y1, cx, cy, angle, 1.0f);
+		g_cell_fit = status_cell_fit(server, lock, k);
+		bar_cell_quad(server, l, x0, y0, x1, y1, cx, cy, angle, alpha);
+		g_cell_fit = 1.0f;
 	}
 }
 
@@ -21445,15 +22879,20 @@ static void plug_draw(struct zt_server *server, float angle) {
 	mat_identity(m);
 	mat_translate(m, bx, by);
 	mat_rotate_z(m, angle);
+	if (desk_on(server)) { float lm[16]; mat_identity(lm); desk_st_tunnel_at(server, lm, bx, by); mat_mul(m, lm, m); mat_rotate_y(m, server->desk_st_tilt[ST_BATTERY]); }	/* desk: leaned with it, in its tunnel */
+	float fit = status_cell_fit(server, false, ST_BATTERY);	/* (with its battery) */
+	mat_scale(m, fit, fit);
 	mat_translate(m, server->plug_x - bx, server->plug_y - by);
 	mat_scale(m, (float)pl->w, (float)pl->h);
 	quad(server, GL_TEXTURE_2D, pl->tex, m, 1.0f, true, false,
 		(float)pl->pw / pl->tw, (float)pl->ph / pl->th);
+	server->vp_on = false;
 }
 
 /* The nav bar: its three buttons each turned about its own middle, a square
  * as tall as the bar round each (a wider glyph is cut: the "ZRN" word). */
 static void nav_bar_draw(struct zt_server *server, float angle) {
+	if (desk_on(server) && desk_strip_draw(server, angle)) return;
 	float top = (float)(server->height - NAV_H);
 	bool rising = !retro_on(server) && NAV_H > 0 &&
 		(server->nav_icon_y[0] > 0.01f || server->nav_icon_y[1] > 0.01f || server->nav_icon_y[2] > 0.01f);
@@ -21495,6 +22934,8 @@ static void nav_bar_draw(struct zt_server *server, float angle) {
 	}
 }
 
+#include "desk/desk-tiling-draw.c"
+
 static void render_frame(struct zt_server *server) {
 	struct wlr_output *output = server->output->wlr_output;
 	uint32_t now = now_ms();
@@ -21503,6 +22944,7 @@ static void render_frame(struct zt_server *server) {
 	running = running || server->boot_logo_stage != 0;
 	rot_step(server);	/* the turn: on its way, finished, or due (see "the turn") */
 	lf_step(server);	/* a landscape launch flip: over, cross-faded, done */
+	ts_step(server);	/* an upright app from landscape: its splash, once turned, faded */
 	if (start_land(server) && !server->shown && server->start_t < 0.001f && !server->cf_rail &&
 			server->cf_n > 0 && server->split_t > 0.999f && !server->cf_moving &&
 			!animating(server, &server->cf_x) && server->rot_phase == ROT_IDLE) {
@@ -21697,11 +23139,12 @@ static void render_frame(struct zt_server *server) {
 	 * J5's Adreno 306 about 3 ms, and Start, an app and the panel under a
 	 * resting lock screen were 4.5 screens a frame. */
 	/* (the DotMatrix style's lock is a screen of its home, not this picture) */
-	bool lock_shown = server->lock_layer.tex && (server->locked || server->lock_y > 1.0f - server->height) &&
+	bool lock_shown = server->lock_layer.tex && (server->locked || server->lock_y > 1.0f - view_h(server)) &&
 		!retro_on(server);
-	float under = lock_shown ? server->lock_y + server->height : 0.0f;	/* the first row it leaves */
-	bool lock_covers = lock_shown && under >= server->height - 0.5f;
-	int under_top = lock_shown && under > 0.5f ? (int)floorf(under * server->scale) : 0;
+	float under = lock_shown ? server->lock_y + view_h(server) : 0.0f;	/* the first row it leaves */
+	bool lock_covers = lock_shown && under >= view_h(server) - 0.5f;
+	/* (turned, the rows it leaves are the view's, across the glass: all drawn) */
+	int under_top = lock_shown && under > 0.5f && server->orient == 0 ? (int)floorf(under * server->scale) : 0;
 	/* The action centre's panel and the nav bar are opaque black as well, and
 	 * what the panel uncovers below its bar goes dim: that dim is folded
 	 * into the tint (as the brightness is) instead of a layer over it all */
@@ -21729,12 +23172,15 @@ static void render_frame(struct zt_server *server) {
 	if (!retro_on(server) && !server->splash && !server->sensorhub_fail_screen &&
 			!call_front(server) && server->veil_tex && !server->frost_off) {
 		float app_in = app && app->mapped ? fminf(1.0f, fmaxf(0.0f, draw.alpha)) : 0.0f;
+		if (desk_on(server)) {
+			app_in = 0.0f;	/* desk: Start is always on the screen beside the apps: the bars frost it */
+		}
 		if (server->lf_on && start_land(server)) {
 			/* a launch flip: the bars go opaque as the flip covers Start,
 			 * not when the app's window happens to map */
 			app_in = lf_e(server);
 		}
-		float lock_off = server->locked || lock_shown ? -server->lock_y / (float)server->height : 1.0f;
+		float lock_off = server->locked || lock_shown ? -server->lock_y / (float)view_h(server) : 1.0f;
 		float shade_off = 1.0f - server->shade_h / (float)(SHADE_MAX_H * 0.5);
 		float f[8] = { 1.0f - server->start_t, 1.0f - app_in, 1.0f - server->switch_t,
 			1.0f - server->hyper_t, 1.0f - server->osk_slide, 1.0f - server->menu_t, lock_off, shade_off };
@@ -21801,7 +23247,7 @@ static void render_frame(struct zt_server *server) {
 	bool dm_lock = retro_on(server) && server->locked;
 	bool app_covers = app && app->mapped && !server->leaving && server->switch_t <= 0.001f &&
 		draw.alpha >= 0.999f && fabsf(draw.angle) < 0.01f && server->app_lift == 0 && !dm_lock &&
-		!server->lf_on && !bd_start;	/* (opening with the flip, Start shows round it) */
+		!server->lf_on && !bd_start && !desk_on(server);	/* (opening with the flip, Start shows round it) */
 	server->plane_surface = NULL;
 	if (app && app->mapped && !dm_lock) {
 		app_origin(app, &draw.ox, &draw.oy);
@@ -21864,6 +23310,9 @@ static void render_frame(struct zt_server *server) {
 			 * flip when there is none: nothing of it left round the app) */
 			server->alpha_mul = 1.0f - LAUNCH_FADE * e - (1.0f - LAUNCH_FADE) * e * (1.0f - server->lf_splash);
 		}
+		/* desk: per-desktop pass (not re-indented) */
+		for (int desk_dk = desk_pass_first(server); desk_dk <= desk_pass_last(server); desk_dk++) {
+		desk_pass_begin(server, desk_dk);
 		if (start_land(server)) {
 			/* the cover-flow's black stage, under it all on its side */
 			cf_stage_draw(server, page_dx);
@@ -22174,6 +23623,8 @@ static void render_frame(struct zt_server *server) {
 					(float)server->menu_layer.ph / server->menu_layer.th);
 			}
 		}
+		desk_pass_end(server, desk_dk);
+		}	/* desk: per-desktop pass */
 	}
 	view_end(server);
 	server->start_t = bd_start_t;
@@ -22191,7 +23642,13 @@ static void render_frame(struct zt_server *server) {
 	 * in the view frame (upright that changes nothing) */
 	view_begin(server);
 
-	if (server->lf_on && start_land(server)) {
+	if (desk_on(server) && desk_columns_draw(server)) {
+		/* Desktop Mode: the desktops' columns (desk/desk-tiling-draw.c),
+		 * and an app opening over them with the launch flip */
+		if (server->lf_on && start_land(server)) {
+			lf_draw(server, app, &draw);
+		}
+	} else if (server->lf_on && start_land(server)) {
 		lf_draw(server, app, &draw);	/* landscape: the launch flip (Windows 8.1's) */
 	} else if (server->switch_t > 0.001f && server->n_cards > 0) {
 		/* the switcher: the theme's background (black in dark) over whatever
@@ -22250,6 +23707,7 @@ static void render_frame(struct zt_server *server) {
 		wlr_xdg_surface_for_each_surface(app->xdg_toplevel->base, draw_app_surface, &draw);
 		server->quad_reveal = 1.0f;
 	}
+	ts_draw(server);
 	draw_loading(server);
 
 	if (server->hyper_t > 0.003f && server->hyper_layer.tex) {
@@ -22343,7 +23801,7 @@ static void render_frame(struct zt_server *server) {
 		/* the notifications, through the window the list shows in: no
 		 * further down than the panel has been uncovered */
 		double win_top = server->note_top, win_end = fmin(server->note_top + server->note_view, cover);
-		if (win_end > win_top) {
+		if (win_end > win_top && server->desk_shade_entry < 0) {	/* desk: no notifications under an entry */
 			glScissor(0, (int)(win_top * server->scale), px_w, (int)ceil((win_end - win_top) * server->scale));
 			for (int k = 0; k < server->n_notes; k++) {
 				struct zt_layer *layer = &server->note_layer[k];
@@ -22359,7 +23817,7 @@ static void render_frame(struct zt_server *server) {
 			}
 			glScissor(0, 0, px_w, px_cover);
 		}
-		for (int i = 0; i < 8; i++) {
+		for (int i = 0; i < 8 && !desk_shade_info_draw(server); i++) {	/* desk: or the entry's data */
 			struct zt_layer *layer = &server->shade_tile_layer[i];
 			double x, y, w, h;
 			shade_tile_rect(server, i, &x, &y, &w, &h);
@@ -22389,9 +23847,12 @@ static void render_frame(struct zt_server *server) {
 	if (server->sensorhub_fail_screen && server->sensorhub_fail_layer.tex) {
 		layer_draw(server, &server->sensorhub_fail_layer, 0, 0, 1.0f);
 	}
+	desk_alttab_draw(server);	/* desk: Alt+Tab's cover-flow, over the whole screen but the strip */
 	/* the nav bar stays on top: the panel comes down behind it */
 	if (!server->sensorhub_fail_screen && !(retro_on(server) && server->locked)) {
-		if (server->nav_clear) {
+		if (server->nav_clear || (desk_on(server) && (g_at_open || g_at_t > 0.0005f))) {
+			/* (desk: the strip of apps stays over Alt+Tab, frosted, the
+			 * owner 2026-11-28; its frost what was under it before) */
 			bar_back_mix(server, 1, scan.hit[1], frosted[1], diffuse, false);
 		}
 		nav_bar_draw(server, bar_angle);	/* (its buttons turned in place when turned) */
@@ -22416,23 +23877,57 @@ static void render_frame(struct zt_server *server) {
 		layer_draw(server, &server->keypop_layer, server->keypop_x, server->keypop_y, 1.0f);
 		view_end(server);
 	}
-	if (server->lock_layer.tex && (server->locked || server->lock_y > 1.0f - server->height) && !retro_on(server)) {
+	if (server->lock_layer.tex && (server->locked || server->lock_y > 1.0f - view_h(server)) && !retro_on(server)) {
+		view_begin(server);	/* (laid out in the view: landscape on a turned panel) */
 		layer_draw(server, &server->lock_layer, 0, server->lock_y, 1.0f);
-		if (server->lock_status_layer.tex) {
+		bool lock_bar_turned = fabsf(bar_angle) >= 0.01f;
+		if (server->lock_status_layer.tex && !lock_bar_turned) {
 			layer_draw(server, &server->lock_status_layer, 0, server->lock_y, 1.0f);
 		}
 		/* the clock block rises by LOCK_LIFT as the notification row comes in */
 		float lift = server->lock_lift < 0.0f ? 0.0f : server->lock_lift > 1.0f ? 1.0f : server->lock_lift;
+		/* turned, the status row is a strip down the left: the clock block
+		 * starts past it, as Start's tiles do */
+		float lock_dx = fabsf(bar_angle) >= 0.01f ? (float)STATUS_H : 0.0f;
+		float lock_dy = 0.0f;
+		if (lock_dx > 0.0f) {
+			/* and no nav bar under it (that is the right-hand strip): its
+			 * lowest line (the date, or the row of marks once raised)
+			 * ends level with the strip's bottom glyph, the signal bars
+			 * (turned in place, so as far up from the bottom as its
+			 * cell's middle less half its height). The owner: "get the
+			 * clock to the bottom, without whitespace, same level as the
+			 * network icon". At rest the date ends 86 points over the
+			 * bottom and the raised row NAV_H + 16 (LOCK_LIFT's note). */
+			float gap = 16.0f;
+			if (server->lock_st_cell[ST_SIGNAL].on) {
+				float cx = (server->lock_st_cell[ST_SIGNAL].x0 + server->lock_st_cell[ST_SIGNAL].x1) / 2;
+				gap = cx - (server->lock_st_cell[ST_SIGNAL].y1 - server->lock_st_cell[ST_SIGNAL].y0) / 2 + 1;
+			}
+			lock_dy = (86.0f - gap) * (1.0f - lift) + ((float)NAV_H + 16.0f - gap) * lift;
+		}
 		if (server->lock_clock_layer.tex && !server->pc_pad) {
-			layer_draw(server, &server->lock_clock_layer, 0,
-				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift, 1.0f);
+			layer_draw(server, &server->lock_clock_layer, lock_dx,
+				server->lock_y + (float)LOCK_CLOCK_Y(server) - LOCK_LIFT * lift + lock_dy, 1.0f);
 		}
 		if (server->lock_note_layer.tex && lift > 0.0f && !server->pc_pad) {
-			layer_draw(server, &server->lock_note_layer, 0,
-				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift), lift);
+			layer_draw(server, &server->lock_note_layer, lock_dx,
+				server->lock_y + (float)LOCK_NOTE_Y(server) + LOCK_LIFT * (1.0f - lift) + lock_dy, lift);
 		}
-		plug_over(server, server->lock_y, true);
+		if (!lock_bar_turned) {
+			plug_over(server, server->lock_y, true);
+		}
 		pc_render(server);
+		view_end(server);
+		if (lock_bar_turned && server->lock_status_layer.tex) {
+			/* turned: the lock's row stays on the screen's own top (the side
+			 * strip) as Start's does, its glyphs turned in place, and fades
+			 * as the lock goes up rather than sliding along the strip */
+			float vh = (float)view_h(server);
+			float a = vh > 0 ? 1.0f + server->lock_y / vh : 1.0f;
+			a = a < 0 ? 0 : a > 1 ? 1 : a;
+			status_cells_draw(server, true, bar_angle, a);
+		}
 	}
 	/* The call: its backdrop over the whole screen, the nav bar's strip
 	 * included, as one picture, from the call's first frame to its last; then
@@ -22501,20 +23996,7 @@ static void render_frame(struct zt_server *server) {
 		layer_draw(server, &server->dialog_layer, area_x(server), server->dialog_y, 1.0f);
 	}
 	view_end(server);
-	if (server->show_touches) {
-		for (int i = 0; i < MAX_TOUCH; i++) {
-			struct touch_point *p = &server->touches[i];
-			if (!p->used) {
-				continue;
-			}
-			float m[16];
-			mat_identity(m);
-			mat_translate(m, (float)p->px - 9, (float)p->py - 9);	/* (where it is on the glass) */
-			mat_scale(m, 18, 18);
-			/* in the theme's ink: white in dark, black on the light theme */
-			quad(server, GL_TEXTURE_2D, shell_fg_tex(server), m, 0.55f, false, false, 1.0f, 1.0f);
-		}
-	}
+	touches_draw(server);	/* the touch map, or show_touches' dots: over everything */
 	/* the colour temperature and the software brightness are not drawn here:
 	 * every quad is multiplied by them as it is drawn (frame_tint) */
 
@@ -23299,6 +24781,10 @@ int main(int argc, char *argv[]) {
 	server.cf_w_flow = CF_SPLIT_DEFAULT;
 	server.cf_w_rail = CF_RAIL_W;
 	server.cf_divider_theme = -1;
+	server.desk_n = 1;
+	server.desk_st_hover = server.desk_strip_hover = server.desk_div_hover = server.desk_div_click_col = -1;
+	server.desk_shade_entry = DESK_ENTRY_NONE;
+	server.desk_div_theme = -1;
 	frame_set(&server);
 	server.shade_wifi = wifi_up();
 	server.shade_pressed = -1;
@@ -23419,7 +24905,8 @@ int main(int argc, char *argv[]) {
 
 	server.seat = wlr_seat_create(server.wl_display, "seat0");
 	wlr_seat_set_capabilities(server.seat,
-		WL_SEAT_CAPABILITY_TOUCH | WL_SEAT_CAPABILITY_KEYBOARD);
+		WL_SEAT_CAPABILITY_TOUCH | WL_SEAT_CAPABILITY_KEYBOARD |
+		(server.desk_avail ? WL_SEAT_CAPABILITY_POINTER : 0));	/* (the wheel: apps' wl_pointer) */
 	wlr_keyboard_init(&server.vkbd, &vkbd_impl, "ztmetro-osk");
 	set_default_keymap(&server.vkbd);
     {
