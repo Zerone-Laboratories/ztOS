@@ -89,9 +89,11 @@ enum page {
 	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
 	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
 	PAGE_WAYDROID,	/* Android under Waydroid: state, memory, image, power: waydroidpage.h */
+	PAGE_MEMORY,	/* zrn-memd: adaptive app limits, reserves, per-app use: memorypage.h */
 };
 
 enum action {
+	ACT_MEM_TOGGLE = 870,
 	ACT_WD_AT_BOOT = 850, ACT_WD_START, ACT_WD_STOP, ACT_WD_VARIANT, ACT_WD_IMAGE, ACT_WD_IMAGE_YES, ACT_WD_IMAGE_NO,
 	ACT_PC_TOGGLE = 800, ACT_PC_CHANGE, ACT_PC_KEY, ACT_PC_BOX, ACT_PC_SUBMIT, ACT_PC_KIND, ACT_PC_ARCHIVE,
 	ACT_PC_KEY_DONE, ACT_PC_KEY_SAVE,
@@ -596,6 +598,7 @@ static void perf_tell(const char *command) {
 #include "boostpage.h"
 #include "passcodepage.h"
 #include "waydroidpage.h"
+#include "memorypage.h"
 
 static void about_summary(char *out, size_t size);	/* the about page's, below */
 
@@ -1232,6 +1235,7 @@ static double draw_apps(cairo_t *cr) {
 	y = zmc_entry(cr, y, "keyboard", app.haptics ? "vibrate on touch: on" : "vibrate on touch: off",
 		ACT_OPEN_PAGE, PAGE_KEYBOARD);
 	y = zmc_entry(cr, y, "waydroid", wdp_summary(detail, sizeof(detail)), ACT_OPEN_PAGE, PAGE_WAYDROID);
+	y = zmc_entry(cr, y, "memory", memp_summary(detail, sizeof(detail)), ACT_OPEN_PAGE, PAGE_MEMORY);
 
 	/* Performance and Dynamic Boost System now live under Power Management
 	 * (system tab); the detail here is unused. */
@@ -3327,6 +3331,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_WALLS: return draw_wallpapers(cr);
 	case PAGE_WALLGET: return draw_wallget(cr);
 	case PAGE_WAYDROID: return draw_waydroid(cr);
+	case PAGE_MEMORY: return draw_memory(cr);
 	case PAGE_NAVIGATION: {
 		static const char *names[] = { "ztMETRO logo", "ZRN text", "Start square", "Four panes", "Circle" };
 		double y = zmc_header(cr, "navigation bar");
@@ -3413,6 +3418,7 @@ static void activate(int action, int arg) {
 	open_picker = 0;
 	if (pc_activate(action, arg)) return;
 	if (wdp_activate(action, arg)) return;
+	if (memp_activate(action, arg)) return;
 	if (action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST) {
 		if (arg >= 0 && arg < N_QUICK) {
 			app.quick[action - ACT_QUICK_SLOT] = arg;
@@ -4292,6 +4298,8 @@ static void arrived(int page) {
 		zmc_every(IB_FRAME_MS, ib_tick);	/* the network moves while this page is open */
 	} else if (page == PAGE_WAYDROID) {
 		wdp_arrived();
+	} else if (page == PAGE_MEMORY) {
+		memp_arrived();
 	} else if (page == PAGE_DISPLAY) {
 		display_tick();
 		zmc_every(700, display_tick);
@@ -4327,7 +4335,7 @@ static const struct { const char *name; enum page page; } pages[] = {
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
-	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH }, { "waydroid", PAGE_WAYDROID },
+	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH }, { "waydroid", PAGE_WAYDROID }, { "memory", PAGE_MEMORY },
 };
 
 static int page_named(const char *name) {
