@@ -243,5 +243,33 @@ case $1 in
         echo 'Android failed readiness check.' >&2
         exit 1
         ;;
+    # Settings > waydroid > power down: the session, then the container, the
+    # way install.sh stops Android (its data is kept). The readiness word goes
+    # with it, so the shell sees Android down, not "still booting".
+    stop)
+        [[ $# == 1 ]] || exit 2
+        if [[ -S $ZTOS_RUNTIME_DIR/bus ]]; then
+            ztos_as_user systemctl --user stop ztos-waydroid-boot.service || true
+            ztos_as_user timeout 25 waydroid session stop || true
+            ztos_as_user systemctl --user stop ztos-waydroid-session.service || true
+        fi
+        thaw
+        systemctl stop waydroid-container.service
+        rm -f /run/ztos-waydroid-boot-ready
+        ;;
+    # Settings > waydroid > image: Android erased and set up again from the
+    # pinned image of that kind (ztos-waydroid-images --reset), in a unit of
+    # its own so that it runs on when Settings closes. It reports in
+    # /run/ztos-waydroid-images.progress.
+    image)
+        [[ $# == 2 && ($2 == vanilla || $2 == gapps) ]] || exit 2
+        images=/usr/lib/ztos/ztos-waydroid-images
+        [[ -x $images && -x /usr/share/ztos-waydroid/install.sh ]] || exit 3
+        if systemctl -q is-active ztos-waydroid-reimage.service ztos-waydroid-images.service; then exit 4; fi
+        printf 'running\t-1\tstarting\n' > /run/ztos-waydroid-images.progress
+        systemctl reset-failed ztos-waydroid-reimage.service 2>/dev/null || true
+        systemd-run --quiet --no-block --collect --unit=ztos-waydroid-reimage \
+            -p Nice=10 -p IOSchedulingClass=idle "$images" --reset "$2"
+        ;;
     *) exit 2 ;;
 esac

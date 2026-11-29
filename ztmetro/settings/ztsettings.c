@@ -88,9 +88,11 @@ enum page {
 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
 	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
 	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
+	PAGE_WAYDROID,	/* Android under Waydroid: state, memory, image, power: waydroidpage.h */
 };
 
 enum action {
+	ACT_WD_AT_BOOT = 850, ACT_WD_START, ACT_WD_STOP, ACT_WD_VARIANT, ACT_WD_IMAGE, ACT_WD_IMAGE_YES, ACT_WD_IMAGE_NO,
 	ACT_PC_TOGGLE = 800, ACT_PC_CHANGE, ACT_PC_KEY, ACT_PC_BOX, ACT_PC_SUBMIT, ACT_PC_KIND, ACT_PC_ARCHIVE,
 	ACT_PC_KEY_DONE, ACT_PC_KEY_SAVE,
 	ACT_RINGTONE = 700,
@@ -593,6 +595,7 @@ static void perf_tell(const char *command) {
 
 #include "boostpage.h"
 #include "passcodepage.h"
+#include "waydroidpage.h"
 
 static void about_summary(char *out, size_t size);	/* the about page's, below */
 
@@ -1228,6 +1231,7 @@ static double draw_apps(cairo_t *cr) {
 	y = zmc_entry(cr, y, "apps", "choose apps that run in the background", ACT_OPEN_PAGE, PAGE_INSTALLED_APPS);
 	y = zmc_entry(cr, y, "keyboard", app.haptics ? "vibrate on touch: on" : "vibrate on touch: off",
 		ACT_OPEN_PAGE, PAGE_KEYBOARD);
+	y = zmc_entry(cr, y, "waydroid", wdp_summary(detail, sizeof(detail)), ACT_OPEN_PAGE, PAGE_WAYDROID);
 
 	/* Performance and Dynamic Boost System now live under Power Management
 	 * (system tab); the detail here is unused. */
@@ -3322,6 +3326,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_ACCENTS: return draw_accents(cr);
 	case PAGE_WALLS: return draw_wallpapers(cr);
 	case PAGE_WALLGET: return draw_wallget(cr);
+	case PAGE_WAYDROID: return draw_waydroid(cr);
 	case PAGE_NAVIGATION: {
 		static const char *names[] = { "ztMETRO logo", "ZRN text", "Start square", "Four panes", "Circle" };
 		double y = zmc_header(cr, "navigation bar");
@@ -3371,7 +3376,7 @@ static double render_page_content(cairo_t *cr, int p) {
 static bool is_picker(int action) {
 	switch (action) {
 	case ACT_TIMEOUT_CYCLE: case ACT_SCALE_CYCLE: case ACT_NAV_SIZE_CYCLE:
-	case ACT_NETWORK_MODE: case ACT_COMP_ALGO_CYCLE: case ACT_PERF_PROFILE: case ACT_IB_MODE: case ACT_IB_ENGINE:
+	case ACT_NETWORK_MODE: case ACT_COMP_ALGO_CYCLE: case ACT_PERF_PROFILE: case ACT_IB_MODE: case ACT_IB_ENGINE: case ACT_WD_VARIANT:
 	case ACT_RINGTONE: case ACT_VIBE_PATTERN:
 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
 	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_DATE_REGION: case ACT_DATE_LANG:
@@ -3407,6 +3412,7 @@ static void activate(int action, int arg) {
 	}
 	open_picker = 0;
 	if (pc_activate(action, arg)) return;
+	if (wdp_activate(action, arg)) return;
 	if (action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST) {
 		if (arg >= 0 && arg < N_QUICK) {
 			app.quick[action - ACT_QUICK_SLOT] = arg;
@@ -4284,6 +4290,8 @@ static void arrived(int page) {
 		ib.text_at = 0;
 		ib_tick();
 		zmc_every(IB_FRAME_MS, ib_tick);	/* the network moves while this page is open */
+	} else if (page == PAGE_WAYDROID) {
+		wdp_arrived();
 	} else if (page == PAGE_DISPLAY) {
 		display_tick();
 		zmc_every(700, display_tick);
@@ -4319,7 +4327,7 @@ static const struct { const char *name; enum page page; } pages[] = {
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
-	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH },
+	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH }, { "waydroid", PAGE_WAYDROID },
 };
 
 static int page_named(const char *name) {
