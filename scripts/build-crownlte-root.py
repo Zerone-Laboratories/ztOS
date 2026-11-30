@@ -57,6 +57,10 @@ def main():
     build.WORK = work / "rootfs-build"
     build.PKGCACHE = work / "pkg-cache"
     build.TARBALL = tarball
+    # Upstream now selects through Settings.tarball / TARBALLS. Keep the
+    # signature-verified private input instead of falling back to a download.
+    if hasattr(build, "TARBALLS"):
+        build.TARBALLS["aarch64"] = (tarball, build.TARBALLS["aarch64"][1])
     mke2fs = "/usr/bin/mke2fs" if Path("/usr/bin/mke2fs").exists() else "/usr/sbin/mke2fs"
     version = subprocess.run([mke2fs, "-V"], capture_output=True, text=True, check=True)
     match = re.search(r"mke2fs (\d+)\.(\d+)", version.stderr)

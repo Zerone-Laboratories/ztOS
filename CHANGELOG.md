@@ -17,6 +17,10 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
 ## Unreleased
 
 ### Added
+- ztMETRO ALPHA Desktop Release (`ztmetro-desktop-alpha-1`): the shell with
+  Desktop Mode as a session on x86-64 Arch Linux, installed with
+  `curl -fsSL https://ztos.online/desktop/install.sh | sh` (`--uninstall` takes
+  it out again). It is built in a clean Arch container; see `ztmetro/desktop/alpha/`.
 - ztMETRO has a version of its own (`ztmetro/VERSION`, 0.2.3). `ztmetro --version`
   prints it with the wlroots version, and the running shell writes both to
   `$XDG_RUNTIME_DIR/ztmetro.version`.
