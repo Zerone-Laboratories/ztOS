@@ -20,6 +20,9 @@ boot clock. Eleven OSIAL interfaces answer; the latest feature kit still needs
 post-reboot acceptance. The optional sensor readiness wait does not hold up
 graphical startup. Call audio, Android/Binder,
 cameras, S Pen, GNSS and suspend still need hardware work or validation.
+The Note9 Sensors app adds a relative spirit level, saved zero, live sensor
+readings and software-dimming control; it was rendered and tested with live
+OSIAL data on 2026-11-30.
 No S9 prebuilt image is suitable for this device. Crown requires its staged
 build scripts and private hardware inputs, rather than a stock S9 install.
 

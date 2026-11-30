@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Note9 Sensors
+Comment=Live spirit level, ambient light and proximity
+Exec=/usr/local/bin/crown-sensors
+Icon=applications-science
+Terminal=false
+Categories=Utility;
+StartupWMClass=com.zerone.crownsensors

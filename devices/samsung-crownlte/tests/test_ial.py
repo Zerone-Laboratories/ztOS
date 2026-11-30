@@ -107,6 +107,22 @@ class SensorTests(unittest.TestCase):
             with self.assertRaises(crown.NotSupported):
                 self.sensors.m_Read(name)
 
+    def test_unchanged_proximity_is_valid_only_during_its_enable_interval(self):
+        generation = self.root / 'prox-generation'
+        current = self.root / 'prox-current'
+        generation.write_text('100')
+        current.write_text('100 1 99')
+        os.utime(current, (time.time() - 3600, time.time() - 3600))
+        self.assertEqual(self.sensors.m_Read('proximity-near'), [1.0])
+        for active in ('0', '101'):
+            generation.write_text(active)
+            with patch.object(crown.time, 'monotonic', side_effect=[0, 1]):
+                with self.assertRaises(crown.NotSupported):
+                    self.sensors.m_Read('proximity-near')
+        generation.write_text('101')
+        current.write_text('101 0 101')
+        self.assertEqual(self.sensors.m_Read('proximity-near'), [0.0])
+
 
 @unittest.skipUnless(hasattr(os, 'mkfifo'), 'requires Linux FIFOs')
 class ModemTests(unittest.TestCase):

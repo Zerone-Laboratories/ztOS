@@ -707,6 +707,18 @@ static void resume_check(void) {
  * faster rate on, or back to the watch's rate after it); a watch alone keeps
  * the rate it was first added with, as before.
  */
+static void publish(const char *name, const char *text);
+static uint64_t prox_generation;
+
+/* Proximity reports changes, so an unchanged reading need not have a recent
+ * mtime. Tie it to the current enable interval instead of guessing its age. */
+static void proximity_generation(bool enabled) {
+	char text[64];
+	prox_generation = enabled ? now_ns() : 0;
+	snprintf(text, sizeof(text), "%llu\n", (unsigned long long)prox_generation);
+	publish("prox-generation", text);
+}
+
 static void sensor_set(struct sensor *s, bool on, int ms) {
 	uint8_t msg[10] = { s->id };
 	if (on == s->on && (!on || ms == s->on_ms || !(s->rot || s->on_rot))) {
@@ -716,6 +728,9 @@ static void sensor_set(struct sensor *s, bool on, int ms) {
 		hub_write(CMD_REMOVE, msg, 5);
 	}
 	s->on = on;
+	if (s->id == PROX_ID) {
+		proximity_generation(on);
+	}
 	if (on) {
 		int32_t v = ms;
 		s->on_ms = ms;
@@ -1088,6 +1103,11 @@ static void record(struct sensor *s, const uint8_t *d) {
 		if (s->id == PROX_ID) {
 			prox_raw = d[0] != 0;
 			prox_decide();
+			if (s->on && prox_generation) {
+				snprintf(text, sizeof(text), "%llu %d %d\n",
+					(unsigned long long)prox_generation, d[0], d[1]);
+				publish("prox-current", text);
+			}
 		}
 		snprintf(text, sizeof(text), "%d %d\n", d[0], d[1]);
 	}
@@ -1146,6 +1166,7 @@ static void frame(const uint8_t *f, int len) {
 			for (int k = 0; k < N_SENSORS; k++) {
 				sensors[k].on = false;
 			}
+			proximity_generation(false);
 			rot_reset(&rot, false);	/* the filter starts again; the orientation stands */
 			sensors_apply();
 			break;
@@ -1399,6 +1420,7 @@ int main(int argc, char **argv) {
 	at(path, sizeof(path), "/var/lib/ztoscsf-sensord");
 	mkdir(path, 0755);
 	mkdir(out_path, 0755);
+	proximity_generation(false);
 	snprintf(path, sizeof(path), "%s/iio:device0", out_path);
 	mkdir(path, 0755);
 	publish("iio:device0/name", "zrn-hub-als\n");

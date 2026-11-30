@@ -154,9 +154,18 @@ class Sensors(Backend):
         deadline = time.monotonic() + .8
         while True:
             try:
+                generation = Path(SENSOR_ROOT) / 'prox-generation'
+                if sensor == 'proximity-near' and generation.exists():
+                    # An on-change sensor can remain unchanged for hours. Only
+                    # a reading tagged with this enable interval is current;
+                    # disabling, daemon restart or hub reset invalidates it.
+                    active = int(generation.read_text())
+                    values = [int(x) for x in (Path(SENSOR_ROOT) / 'prox-current').read_text().split()]
+                    if active > 0 and len(values) == 3 and values[0] == active and values[1] in (0, 1):
+                        return [float(values[1])]
                 # Watched streams write every sample; do not return last boot's
                 # or an expired watch's reading while a new sample is pending.
-                if 0 <= time.time() - path.stat().st_mtime <= 1.5:
+                elif 0 <= time.time() - path.stat().st_mtime <= 1.5:
                     values = [int(x) for x in path.read_text().split()]
                     if len(values) == count:
                         if sensor == 'accelerometer':

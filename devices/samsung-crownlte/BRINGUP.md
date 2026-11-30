@@ -1,5 +1,42 @@
 # Note9 functional bring-up
 
+## Sensor utilities and event-state correction: 2026-11-30
+
+The same phone boot was still running after almost 72 hours. Live checks found
+eleven responding OSIAL interfaces, a ready hub, SIM ready/home/4G and no failed
+system or user units. This is a later observation of the same boot, not proof
+of uninterrupted LTE service or independent cold-start acceptance.
+
+The new **Note9 Sensors** application is indexed as the 26th desktop app. It
+adds a relative spirit level, saved zero,
+live ambient light and binary proximity, explicitly unscaled gyro/pressure
+readings, pause/resume and the existing automatic software-dimming control.
+It reads OSIAL as the ordinary desktop user, with bounded D-Bus requests in a
+worker thread. Sampling pauses in the background; sensor watches expire after
+the client stops renewing them. Zeroing rejects movement, freefall and stale
+samples, including samples collected before the app was backgrounded.
+Settings live in the user's existing persistent state. This does not enable
+native HA8 brightness or auto-rotation; physical axis calibration for rotation
+is still outstanding.
+
+The application's live test exposed an OSIAL proximity bug: the old 1.5-second
+mtime check rejected a valid unchanged on-change reading. Sensord now publishes
+`prox-generation` for its enable interval and tags `prox-current` with that
+generation. Disabling the sensor, screen-off, daemon restart and hub reset
+invalidate prior readings; renewing an active watch preserves its last event.
+Crown OSIAL uses this generation protocol when present, retaining strict age
+checks for continuously sampled motion data and older daemon compatibility.
+The live phone returned valid unchanged proximity across a six-second interval.
+
+Validation passed: fifteen IAL tests, four level/data-validation tests, native
+pty proximity, hub-queue and rotation suites, ordinary-user live reads, desktop
+entry validation and a Qt render using all five actual sensor streams. The Qt
+preview verifies the application's own rendering; it is not a compositor
+screenshot or physical touch confirmation. The sensor daemon and IAL service
+were updated with backups; neither phone nor compositor was restarted. The
+application, desktop entry, daemon and adapter are in the private persistent
+kit. Acceptance after a planned boot is still pending.
+
 ## Live diagnosis and userspace update: 2026-11-27
 
 OSIAL hardware follow-up: **eleven of thirteen interfaces now answer on D-Bus**.
