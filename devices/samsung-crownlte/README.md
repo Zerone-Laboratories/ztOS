@@ -21,7 +21,7 @@ Other Note9 variants and board revisions have not been accepted by this port.
 These entries describe the installed prototype and accumulated physical tests.
 A successful CI build verifies compilation and packaging, not hardware behavior.
 Detailed evidence and earlier bring-up stages are in [BRINGUP.md](BRINGUP.md).
-Status updated **1 December 2026**.
+Status updated **2 December 2026**.
 
 | Component | State | What has been confirmed / what remains |
 |---|---|---|
@@ -44,7 +44,7 @@ Status updated **1 December 2026**.
 | Battery and charging | Partial | Gauge reporting and requested 1 A current limits tested. Suspend, idle consumption and continuous thermal behavior need more validation. |
 | SCORE | Partial | Native integer/fractional arithmetic tests passed; not a general application acceleration release. |
 | microSD | Not usable yet | A private driver experiment detects the inserted card, but data reads time out. The experiment is unloaded; no card mount or formatting was performed. |
-| Rear flashlight | Not working in the last physical test | RGB notification-light support does not establish rear torch support. |
+| Rear flashlight | Works, startup validation pending | Stock S2MPB02 GPIO torch path; physical light and on/off through the shell's Flashlight tile confirmed. Installed in the persistent kit with exact kernel/module identity checks. |
 | Cameras / iris / GNSS | Unvalidated | No working camera, iris authentication or GNSS acceptance is claimed. |
 | Suspend / Waydroid / dual boot menu | Not ready | Deep sleep, the matching Binder/Android kernel integration and an interactive boot selector remain separate tasks. |
 
@@ -143,7 +143,7 @@ shows the writable volume separately from the shared Android storage pool.
 |---|---|
 | [`layer.sh`](layer.sh), [`vendor/ztos/`](vendor/ztos/) | Crown userspace policy and ztOSIAL device backends. |
 | [`overlay/`](overlay/), [`tools/`](tools/) | Services, audio policy, SDK launchers, device helpers and diagnostics. |
-| [`modules/nfc/`](modules/nfc/), [`modules/spen/`](modules/spen/) | Optional Crown peripheral modules with kernel/configuration checks. |
+| [`modules/nfc/`](modules/nfc/), [`modules/spen/`](modules/spen/), [`modules/torch/`](modules/torch/) | Optional Crown peripheral modules with kernel/configuration checks. |
 | [`../../apps/sim-toolkit/`](../../apps/sim-toolkit/) | SDK SIM dashboard, signal history and explicit PIN/APN controls. |
 | [`../../kernel/`](../../kernel/) | Device-tree generation and Crown touch/charging/kernel patches. |
 | [`../../initramfs/`](../../initramfs/) | Loop-root/state setup and Crown shutdown/power helpers. |

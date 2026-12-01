@@ -1,0 +1,15 @@
+[Unit]
+Description=Crown rear flashlight using the stock GPIO path
+After=crown-bluetooth-ready.service
+ConditionPathExists=/usr/local/lib/crownlte/peripherals/crown-torch.ko
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crown-torch start
+ExecStop=/usr/local/sbin/crown-torch stop
+RemainAfterExit=yes
+TimeoutStartSec=15
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

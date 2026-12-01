@@ -2,21 +2,33 @@
 """Load only a Crown peripheral built for the verified #16 configuration."""
 import gzip
 import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-if len(sys.argv) != 2 or sys.argv[1] not in ('nfc', 'spen'):
-    raise SystemExit('Usage: crown-peripheral-load nfc|spen')
+if len(sys.argv) != 2 or sys.argv[1] not in ('nfc', 'spen', 'torch'):
+    raise SystemExit('Usage: crown-peripheral-load nfc|spen|torch')
 if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
     raise SystemExit('Not Crown')
 with gzip.open('/proc/config.gz', 'rt') as f:
     text = '\n'.join(sorted(line for line in f.read().splitlines() if line.startswith('CONFIG_'))) + '\n'
-if hashlib.sha256(text.encode()).hexdigest() != '97ad906cae78d9b1c5cbd7a86f04fa4d94e3178210dfd72b5335967b9709ac17':
-    raise SystemExit('Peripheral module kernel configuration mismatch')
 name = 'crown-' + sys.argv[1]
 module = Path('/usr/local/lib/crownlte/peripherals') / (name + '.ko')
+metadata = module.with_suffix('.build.json')
+expected = '97ad906cae78d9b1c5cbd7a86f04fa4d94e3178210dfd72b5335967b9709ac17'
+if metadata.exists():
+    if metadata.is_symlink() or metadata.stat().st_uid != 0 or metadata.stat().st_mode & 0o022:
+        raise SystemExit('Untrusted peripheral build metadata')
+    build = json.loads(metadata.read_text())
+    expected = build['config_sha256']
+    if build['release'] != os.uname().release or build['module_sha256'] != hashlib.sha256(module.read_bytes()).hexdigest():
+        raise SystemExit('Peripheral build identity mismatch')
+elif sys.argv[1] == 'torch':
+    raise SystemExit('Missing torch build metadata')
+if hashlib.sha256(text.encode()).hexdigest() != expected:
+    raise SystemExit('Peripheral module kernel configuration mismatch')
 version = subprocess.check_output(['modinfo', '-F', 'vermagic', str(module)], text=True).split()[0]
 if version != os.uname().release:
     raise SystemExit('Peripheral module kernel release mismatch')

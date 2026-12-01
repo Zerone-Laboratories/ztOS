@@ -33,6 +33,23 @@ class HapticsTests(unittest.TestCase):
 
 
 class LightsTests(unittest.TestCase):
+    def test_explicit_torch_writes_only_its_brightness(self):
+        from ztos_ial.backends import generic
+        with tempfile.TemporaryDirectory() as root, patch.object(crown, 'LED_ROOT', root), patch.object(generic, 'LEDS', root):
+            node = Path(root) / 'white:torch'
+            node.mkdir()
+            (node / 'brightness').write_text('0')
+            (node / 'max_brightness').write_text('9')
+            lights = crown.Lights({'torch': 'white:torch'}, {})
+            self.assertTrue(lights.available())
+            self.assertFalse(lights.props()['Torch'])
+            lights.m_SetTorch(True)
+            self.assertEqual((node / 'brightness').read_text().strip(), '9')
+            self.assertTrue(lights.props()['Torch'])
+            lights.m_SetTorch(False)
+            self.assertEqual((node / 'brightness').read_text().strip(), '0')
+            self.assertEqual(lights.props()['Lights'], [])
+
     def test_configured_names_are_not_a_loaded_driver(self):
         with tempfile.TemporaryDirectory() as root, patch.object(crown, 'LED_ROOT', root):
             lights = crown.Lights({'rgb': ['red:status', 'green:status', 'blue:status']}, {})

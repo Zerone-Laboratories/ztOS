@@ -36,6 +36,7 @@ device = "zrn-haptic"
 backend = "vendor"
 module = "/vendor/ztos/ial/crownlte.py"
 rgb = ["red:status", "green:status", "blue:status"]
+torch = "white:torch"
 [ial.Modem1]
 backend = "vendor"
 module = "/vendor/ztos/ial/crownlte.py"

@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+node=/sys/class/leds/white:torch/brightness
+case "${1:-start}" in
+start)
+    /usr/local/sbin/crown-peripheral-load torch
+    test -e "$node"
+    chown root:video "$node"
+    chmod 0660 "$node"
+    ;;
+stop)
+    if [ -e "$node" ]; then printf 0 > "$node"; fi
+    if [ -d /sys/module/crown_torch ]; then rmmod crown_torch; fi
+    ;;
+*) exit 2 ;;
+esac

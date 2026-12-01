@@ -1,5 +1,27 @@
 # Note9 functional bring-up
 
+## Rear flashlight through the stock GPIO path: 2026-12-02
+
+The earlier S2MPB02 experiment changed the I2C enable bits but did not produce
+visible rear light. Samsung's actual rear-torch sysfs operation uses GPIO mode:
+GPG2-4 drives torch enable and GPG3-5 is held low for flash. The new Crown driver
+uses that path, preserves the flash-current nibble and never enables flash or
+the second/iris LED channel. Register updates are checked by readback. Its
+maximum is the stock user-torch table's code 9 (180 mA).
+
+A read-only probe confirmed PMIC revision 1. The user confirmed the bounded
+40 mA test, then confirmed on/off through the shell's Flashlight quick action.
+The driver, service, explicit IAL torch configuration and ordinary-user sysfs
+access are in the existing persistent kit. Stop/unload lowers both gate pins.
+The loader checks the module's release, resolved configuration hash and binary
+checksum; NFC and S Pen retain their prior guarded loading path.
+
+The user restarted the phone before this kit update was saved. The old kit
+therefore restored the earlier loader and the new service refused to load,
+as shown by its journal. The corrected files were reapplied, the service
+verified, and the same kit updated atomically. No agent-issued phone restart
+was needed. Cold-boot acceptance of this final saved kit remains pending.
+
 ## System SIM Toolkit and cellular state: 2026-12-01
 
 The SDK system app `com.zerone.simtoolkit` replaces the separate SIM PIN

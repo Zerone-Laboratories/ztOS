@@ -63,15 +63,25 @@ PY
 mkdir -p "$KIT/usr/local/lib/crownlte/browser"
 install -m755 "$B/crown-browser/superscan.bin" "$KIT/usr/local/lib/crownlte/browser/"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-superscan" "$KIT/usr/local/bin/superscan"
-for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score crown-peripheral-load crown-nfc-load crown-spen crown-gpu-runtime; do
+for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-torch crown-score crown-peripheral-load crown-nfc-load crown-spen crown-gpu-runtime; do
     install -m755 "$REPO/devices/samsung-crownlte/tools/$name" "$KIT/usr/local/sbin/$name"
 done
 # Optional normal-mode modules, prepared against the original Crown DT and
 # tested natively. The loaders reject any other kernel configuration/release.
-for name in nfc spen; do
-    case "$name" in nfc) module=${CROWN_NFC_MODULE:-} ;; spen) module=${CROWN_SPEN_MODULE:-} ;; esac
+for name in nfc spen torch; do
+    case "$name" in nfc) module=${CROWN_NFC_MODULE:-} ;; spen) module=${CROWN_SPEN_MODULE:-} ;; torch) module=${CROWN_TORCH_MODULE:-} ;; esac
     if [ -n "$module" ]; then
         install -Dm644 "$module" "$KIT/usr/local/lib/crownlte/peripherals/crown-$name.ko"
+        python3 - "$B/linux-7.1/out/.config" "$KIT/usr/local/lib/crownlte/peripherals/crown-$name.ko" <<'PY'
+import hashlib,json,subprocess,sys
+from pathlib import Path
+config,module=map(Path,sys.argv[1:])
+canonical='\n'.join(sorted(line for line in config.read_text().splitlines() if line.startswith('CONFIG_')))+'\n'
+metadata={'release':subprocess.check_output(['modinfo','-F','vermagic',str(module)],text=True).split()[0],
+          'config_sha256':hashlib.sha256(canonical.encode()).hexdigest(),
+          'module_sha256':hashlib.sha256(module.read_bytes()).hexdigest()}
+module.with_suffix('.build.json').write_text(json.dumps(metadata,indent=2)+'\n')
+PY
         ln -sfn "/etc/systemd/system/crown-$name.service" "$KIT/etc/systemd/system/multi-user.target.wants/crown-$name.service"
     fi
 done
