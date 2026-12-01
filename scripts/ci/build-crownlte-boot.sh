@@ -30,6 +30,7 @@ bash "$REPO/scripts/build-boot.sh" crownlte-ci --device crownlte --fallback reco
 python3 "$REPO/scripts/verify-crownlte-waydroid.py" "$REPO/out/crownlte-ci.config"
 # Generated configuration and exported symbols let the device's private drivers
 # be rebuilt against this exact kernel without distributing a whole build tree.
+cp "$B/linux-7.1/out/vmlinux.symvers" "$B/linux-7.1/out/Module.symvers"
 tar -czf "$REPO/out/crownlte-ci-kbuild.tar.gz" -C "$B/linux-7.1/out" \
     .config Module.symvers include/config include/generated arch/arm64/include/generated
 python3 "$REPO/scripts/verify-crownlte.py" \
