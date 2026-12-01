@@ -71,7 +71,8 @@ jobs:
           trap 'rmdir "$XDG_RUNTIME_DIR"' EXIT
           python3 -m unittest discover -s devices/samsung-crownlte/tests -p 'test_*.py' -v 2>&1 | tee reports/crown-tests.log
           make -C ztmetro check-call-state check-sim-pin 2>&1 | tee reports/call-state-tests.log
-          cc -std=c11 -Wall -Wextra -Werror devices/samsung-crownlte/tests/test-spen-packet.c -o "$RUNNER_TEMP/crown-spen-test"
+          cc -std=c11 -Wall -Wextra -Werror -Idevices/samsung-crownlte/modules/spen \
+            devices/samsung-crownlte/tests/test-spen-packet.c -o "$RUNNER_TEMP/crown-spen-test"
           "$RUNNER_TEMP/crown-spen-test" 2>&1 | tee reports/spen-tests.log
       - name: Upload test reports
         if: always()
