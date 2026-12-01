@@ -62,6 +62,7 @@ for name in nfc spen; do
     fi
 done
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-diagnose.py" "$KIT/usr/local/sbin/crown-diagnose"
+install -m755 "$REPO/devices/samsung-crownlte/tools/crown-sanitize-alsa-state.py" "$KIT/usr/local/sbin/crown-sanitize-alsa-state"
 mkdir -p "$KIT/vendor/ztos/ial"
 install -m644 "$REPO/devices/samsung-crownlte/vendor/ztos/manifest.toml" "$KIT/vendor/ztos/manifest.toml"
 install -m644 "$REPO/devices/samsung-crownlte/vendor/ztos/ial/crownlte.py" "$KIT/vendor/ztos/ial/crownlte.py"

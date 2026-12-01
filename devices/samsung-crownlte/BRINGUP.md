@@ -1,5 +1,27 @@
 # Note9 functional bring-up
 
+## Prevent saved call routing from returning at boot: 2026-12-01
+
+ALSA's saved `state.ZrnAbox` still contained `Voice Call = Earpiece` after
+the live recovery. The boot journal shows ALSA restoration before PipeWire
+starts, with the driver entering call mode and subsequently timing out DSP
+messages. `crown-sanitize-alsa-state` now removes only that transient control
+from the saved Crown card. All other card and media controls are retained.
+The ALSA restore service runs the guard before restore and after save, and
+is ordered after Crown audio initialization and before the networking daemon
+and greeter. No live mixer or modem control is changed by the guard.
+
+The existing saved file was sanitized, then checked for idempotence; the
+original and sanitized data both passed libasound's configuration parser.
+Atomic replacement, file mode preservation and symlink rejection were tested
+in a temporary directory. Service dependency verification passed. An isolated
+PipeWire server using a nonexistent ALSA card reproduces the startup failure
+with a mandatory input and remains running with the installed `nofail`
+configuration. The live audio server was not restarted by these tests.
+Both safeguards are in the existing kit; a cold boot is still required to
+validate the complete startup path. General GPU, modem and suspend stability
+are separate outstanding acceptance work.
+
 ## Audio recovery and experimental SD host: 2026-12-01
 
 PipeWire's first startup failed when the explicit Crown microphone adapter
