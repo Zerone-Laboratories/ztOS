@@ -1,0 +1,140 @@
+name: Build Note9 (crownlte)
+
+on:
+  push:
+    branches: [main, 'codex/note9-*']
+    paths:
+      - '.github/workflows/build-note9.yml'
+      - 'scripts/ci/**'
+      - 'scripts/build-crownlte-root.py'
+      - 'scripts/prepare-crownlte-image.sh'
+      - 'devices/samsung-crownlte/**'
+      - 'installer/**'
+      - 'ztmetro/**'
+      - 'ial/**'
+      - 'sdk/**'
+      - 'apps/**'
+      - 'os/**'
+      - 'rootfs/**'
+      - 'android/**'
+      - 'prebuilts/**'
+      - 'VERSION'
+  pull_request:
+    paths:
+      - '.github/workflows/build-note9.yml'
+      - 'scripts/ci/**'
+      - 'scripts/*crownlte*'
+      - 'devices/samsung-crownlte/**'
+      - 'installer/**'
+      - 'ztmetro/**'
+      - 'ial/**'
+      - 'sdk/**'
+      - 'apps/**'
+      - 'os/**'
+      - 'rootfs/**'
+      - 'android/**'
+      - 'prebuilts/**'
+      - 'VERSION'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: note9-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  checks:
+    name: Crown regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config pipewire libspa-0.2-modules
+      - name: Run isolated Crown tests
+        run: |
+          set -o pipefail
+          mkdir -p reports
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR=$(mktemp -d)
+          chmod 700 "$XDG_RUNTIME_DIR"
+          trap 'rmdir "$XDG_RUNTIME_DIR"' EXIT
+          python3 -m unittest discover -s devices/samsung-crownlte/tests -p 'test_*.py' -v 2>&1 | tee reports/crown-tests.log
+          make -C ztmetro check-call-state check-sim-pin 2>&1 | tee reports/call-state-tests.log
+          cc -std=c11 -Wall -Wextra -Werror devices/samsung-crownlte/tests/test-spen-packet.c -o "$RUNNER_TEMP/crown-spen-test"
+          "$RUNNER_TEMP/crown-spen-test" 2>&1 | tee reports/spen-tests.log
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: crownlte-tests-${{ github.sha }}
+          path: reports/*.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  rootfs:
+    name: Note9 ARM64 system image
+    needs: checks
+    # PRs run the tests; image builds run on pushes and explicit dispatches.
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      CROWN_BUILD_ROOT: ${{ github.workspace }}/build/crownlte-ci
+      CROWN_ARTIFACTS: ${{ github.workspace }}/note9-artifacts
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl ca-certificates gnupg libarchive-tools \
+            e2fsprogs uidmap util-linux xz-utils zstd python3 qt6-base-dev-tools
+      - name: Configure isolated build namespaces
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo mount --make-rprivate /
+      - name: Build and verify Crown system image
+        run: |
+          sudo --preserve-env=CROWN_BUILD_ROOT,CROWN_ARTIFACTS,GITHUB_SHA,GITHUB_REPOSITORY,GITHUB_RUN_ID \
+            bash scripts/ci/build-crownlte-root.sh
+      - name: Upload Note9 system image
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ztos-crownlte-rootfs-${{ github.sha }}
+          path: |
+            note9-artifacts/crownlte-root.img.gz
+            note9-artifacts/SHA256SUMS
+            note9-artifacts/BUILD-INFO.json
+            note9-artifacts/README.txt
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+      - name: Collect build log
+        if: always()
+        run: |
+          mkdir -p note9-logs
+          if sudo test -f "$CROWN_BUILD_ROOT/rootfs-build/crownlte/build.log"; then
+            sudo cp "$CROWN_BUILD_ROOT/rootfs-build/crownlte/build.log" note9-logs/build.log
+            sudo chmod 644 note9-logs/build.log
+          fi
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: crownlte-build-log-${{ github.sha }}
+          path: note9-logs/*.log
+          retention-days: 7
+          if-no-files-found: warn

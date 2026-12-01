@@ -2,7 +2,8 @@
 
 Status: **ztOS graphical prototype boots, displays its interface and accepts
 touch input; phone hardware integration is incomplete**.
-For the current tested feature status, see [BRINGUP.md](BRINGUP.md). Later
+For the current tested feature status, see [BRINGUP.md](BRINGUP.md), and for
+automatic userspace builds and their exact scope, see [CI.md](CI.md). Later
 stages add Panfrost graphics, Wi-Fi, audio/microphone, sensors, haptics and
 persistent state; the read-only and software-rendering descriptions below
 document the earlier bring-up stages. This is source for an experimental port,
