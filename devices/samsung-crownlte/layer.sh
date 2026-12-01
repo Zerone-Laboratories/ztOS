@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Loop-root prototype. Run inside the installer mount namespace.
 install -d "$R/vendor/ztos"
-cp -a "$DEVSRC/vendor/ztos/." "$R/vendor/ztos/"
+cp -a --no-preserve=ownership "$DEVSRC/vendor/ztos/." "$R/vendor/ztos/"
 printf '# Root and the separate persistent-state image are prepared by the Crown initramfs.\n' > "$R/etc/fstab"
 install -d "$R/etc/ztos"
 cat > "$R/etc/ztos/session.env" <<'ENV'
