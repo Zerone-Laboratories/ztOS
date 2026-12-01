@@ -13,6 +13,8 @@ unit|crown-network.service||Note9 cellular network
 unit|crown-modem-check.service||SIM startup check
 unit|crown-sensorhub.service||Note9 sensor hub
 unit|crown-sensord.service||Note9 sensor readings
+unit|crown-nfc.service||NFC tag reader
+unit|crown-spen.service||S Pen digitizer
 unit|ztos-iald.service||OSIAL hardware interfaces
 unit|sshd.service||SSH
 unit|greetd.service||Session manager

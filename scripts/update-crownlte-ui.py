@@ -39,12 +39,19 @@ UI = {
     'contacts/ztcontacts': 'usr/local/bin/ztcontacts',
     'splash/ztos-splash': 'usr/local/bin/ztos-splash',
     'auth/ztos-polkit-agent': 'usr/local/bin/ztos-polkit-agent',
+    'keyring/zrn-keyring': 'usr/local/bin/zrn-keyring',
     'sounds/ztos-sounds': 'usr/local/bin/ztos-sounds',
     'browser/superscan': 'usr/local/lib/crownlte/browser/superscan.bin',
 }
 MENU = {
     'settings/ztsettings.desktop': 'usr/local/share/applications/ztsettings.desktop',
     'devtest/zrndevtest.desktop': 'usr/local/share/applications/zrndevtest.desktop',
+}
+DATA = {
+    'keyring/org.gnome.keyring.SystemPrompter.service':
+        'usr/local/share/dbus-1/services/org.gnome.keyring.SystemPrompter.service',
+    'keyring/org.gnome.keyring.PrivatePrompter.service':
+        'usr/local/share/dbus-1/services/org.gnome.keyring.PrivatePrompter.service',
 }
 
 
@@ -100,7 +107,7 @@ def restore(backup):
     record = json.loads((backup / 'record.json').read_text())
     for item in record['files']:
         rel = item['path']
-        if rel not in set(UI.values()) | set(MENU.values()) | {'usr/local/share/ztos/crown-ui-update.json'}:
+        if rel not in set(UI.values()) | set(MENU.values()) | set(DATA.values()) | {'usr/local/share/ztos/crown-ui-update.json'}:
             raise SystemExit('Unexpected rollback destination')
         target = Path('/') / rel
         if item['existed']:
@@ -171,10 +178,15 @@ def main():
         if not data.startswith(b'[Desktop Entry]\n'):
             raise SystemExit('Invalid desktop entry: ' + source)
         payload[rel] = (data, 0o644)
+    for source, rel in DATA.items():
+        data = (build / source).read_bytes()
+        if b'[D-BUS Service]\n' not in data or b'Exec=/bin/false\n' not in data:
+            raise SystemExit('Unexpected keyring prompter policy: ' + source)
+        payload[rel] = (data, 0o644)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     backup = BASE / 'ui-updates' / stamp
     backup.mkdir(parents=True, mode=0o700, exist_ok=False)
-    metadata = {'shell': version, 'upstream': '2360ba9ba5b34952d18faa33002f32bee018bebc',
+    metadata = {'shell': version, 'upstream': '93978f8d181a1962ffc88dcb60cfbe380d552871',
                 'applied_utc': stamp, 'scope': 'shell and native apps; base image and hardware services retained'}
     payload['usr/local/share/ztos/crown-ui-update.json'] = (json.dumps(metadata, indent=2).encode(), 0o644)
     record = {'files': [], 'old_kit_sha256': old_sha, 'timer': 'crown-ui-rollback-' + stamp.lower()}

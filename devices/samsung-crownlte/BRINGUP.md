@@ -1,5 +1,71 @@
 # Note9 functional bring-up
 
+## NFC, SIM unlock and base update: 2026-12-01
+
+Upstream `93978f8d181a1962ffc88dcb60cfbe380d552871` (0.2.3-BETA-1.3)
+is merged into the Crown branch. A complete ARM64 root image was built from
+the signature-verified Arch Linux ARM input and signed packages, separately
+from the running root. Offline ext4 checks passed; 35 existing Crown ELF
+programs resolved their dependencies against the new base. A single planned
+restart then booted the complete new base. `/etc/os-release` reports
+0.2.3-BETA-1.3; the kernel remains the Crown #16 rescue build. The current
+renderer log reports Mali-G72 MC18/Panfrost with Mesa 26.3.1, the system's
+failed-unit list is empty, and NFC/audio/networking/IAL services are active.
+The user confirmed the interface displays and finger touch works after this
+boot. The existing 4 GiB state image was retained; the old root and kit are
+preserved through one fallback set of hard links, without another full copy.
+SIM reports ready/home, but no current packet technology or mobile-data
+connection is established. This boot does not prove LTE, call audio, deep
+suspend or long-term stability.
+
+The **SIM PIN** app shows a masked numeric keypad when the modem reports
+`SIM PIN`. Its ordinary-user watcher starts one dialog when PIN/PUK status
+arrives, including after graphical-session startup. Only an explicit button
+press submits a PIN; the code is never saved or retried automatically. PUK
+requires the operator's recovery code and cannot be submitted through this
+PIN keypad. PIN2 and network-personalization locks are kept separate. The
+native control channel is root-owned, wheel-writable and accepts one pending
+PIN operation. Offline tests cover validation, transport and log redaction;
+the actual phone accepted an unlock through the GUI. A later live check
+reported SIM ready/home. This does not establish LTE or call audio.
+
+An absent/locked SIM is a normal waiting state for `crown-network-select`,
+so it no longer kills the modem daemon after its startup timeout. Shell and
+Settings distinguish a PIN/PUK lock, an absent card and a modem error.
+
+**NFC Tags** reads Type 2/Type 4 NDEF through the Crown S3NRN82 transport.
+The original DT wiring, active-low VEN, LDO38 1.8 V and normal-mode CLKOUT1
+settings were checked. N7+ startup uses the stock AP-direct 26 MHz command
+before CORE_RESET/INIT; the controller's existing RF version matches the
+original Samsung configuration. No controller firmware, RF table or tag
+writes were performed. The user confirmed that a physical tag is detected.
+Tag contents stay in RAM and belong to the requesting D-Bus client; URI
+records are displayed as text. The shell quick action opens the reader and
+shows availability/scanning instead of claiming an NFC enable switch.
+The service, module, application and shell integration are in the private
+persistent kit. Five parser/transport tests passed.
+
+**S Pen remains experimental.** The W9018 query
+reported the expected coordinates, firmware and pressure range, and the
+user initially confirmed selection/scrolling. Finger touch then became
+stuck and recovered after unloading the module. Packet release ordering,
+IRQ draining, a stale-tool release watchdog and compositor proximity-out
+handling prevent that stuck finger state. A subsequent pen-only freeze
+occurred after 1,288 samples without I2C errors. The next revision adds
+the stock normal-mode survey-exit command and delayed recovery of an
+asserted IRQ queue. It received 5,884 samples, recovered 15 pending queues
+and reported no I2C errors in the observed interval. The user confirmed
+repeated stylus use, pauses, and switching back to the finger. That module
+and its service are now in this phone's private persistent kit; acceptance
+after another boot and longer idle/use tests remain pending. The source
+kit builder enables it only when a module is explicitly supplied. Pressure
+support in the input driver does not establish pressure-aware Wayland apps.
+
+Crown's optional screen bridge forwards screen on/off to the sensor and
+modem daemons while the S9 clock daemon is disabled. It does not enable
+deep suspend or change clocks. Binder/Waydroid, call audio, deep suspend,
+native display brightness and the dual-boot selector remain unfinished.
+
 ## Sensor utilities and event-state correction: 2026-11-30
 
 The same phone boot was still running after almost 72 hours. Live checks found

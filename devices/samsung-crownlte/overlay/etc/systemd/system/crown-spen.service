@@ -1,0 +1,14 @@
+[Unit]
+Description=Crown W9018 S Pen digitizer
+Before=greetd.service
+ConditionPathExists=/usr/local/lib/crownlte/peripherals/crown-spen.ko
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crown-spen
+ExecStop=/usr/bin/rmmod crown_spen
+RemainAfterExit=yes
+TimeoutStartSec=15
+
+[Install]
+WantedBy=multi-user.target

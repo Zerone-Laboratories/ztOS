@@ -8,6 +8,7 @@ cat > "$R/etc/ztos/session.env" <<'ENV'
 export WLR_NO_HARDWARE_CURSORS=1
 export WLR_RENDERER=gles2
 export WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
+export ZTOS_CROWN_SCREEN_BRIDGE=1
 ENV
 install -d "$R/etc/systemd/sleep.conf.d" "$R/etc/systemd/logind.conf.d"
 cat > "$R/etc/systemd/sleep.conf.d/90-crownlte.conf" <<'SLEEP'

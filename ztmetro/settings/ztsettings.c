@@ -42,6 +42,7 @@
 #include "zrnmetrocore.h"
 #include "zrnboard.h"
 #include "../background-apps.h"
+#include "../core/sim-state.h"
 
 /* A file in the session's runtime directory: $XDG_RUNTIME_DIR, or
  * /run/user/<our UID> when whatever started us did not set it. */
@@ -201,10 +202,10 @@ static const struct { const char *key, *title, *about; } HAPTIC_GROUPS[] = {
 
 /* The quick actions there are, as the shell names them in `quick`. */
 static const char *const QUICK_IDS[] = { "wifi", "data", "bluetooth", "airplane", "rotation",
-	"flashlight", "location", "brightness", "settings", "vibrate", "none" };
+	"flashlight", "location", "brightness", "settings", "vibrate", "none", "nfc" };
 static const char *const QUICK_NAMES[] = { "Wi-Fi", "Mobile data", "Bluetooth", "Airplane mode",
-	"Rotation lock", "Flashlight", "Location", "Brightness", "All settings", "Vibration", "(empty)" };
-#define N_QUICK 11
+	"Rotation lock", "Flashlight", "Location", "Brightness", "All settings", "Vibration", "(empty)", "NFC Tags" };
+#define N_QUICK (sizeof(QUICK_IDS) / sizeof(QUICK_IDS[0]))
 
 struct network {
 	char ssid[64];
@@ -2425,7 +2426,7 @@ static double draw_mobile(cairo_t *cr) {
 		"Connecting, or no connection yet");
 	y = zmc_field(cr, y, "Mobile data", value);
 
-	snprintf(value, sizeof(value), "%s%s%s", strcmp(cell.sim, "ready") ? "No SIM" :
+	snprintf(value, sizeof(value), "%s%s%s", strcmp(cell.sim, "ready") ? ztos_sim_label(cell.sim) :
 		cell.operator[0] ? cell.operator : "No service", cell.tech[0] ? ", " : "", cell.tech);
 	y = zmc_field(cr, y, "Network", value);
 	y = zmc_field(cr, y, "Registration", !strcmp(cell.registered, "home") ? "Registered, home network" :

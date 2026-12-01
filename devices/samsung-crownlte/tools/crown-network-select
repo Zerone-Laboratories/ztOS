@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""Select the network after readiness; a locked/missing SIM is not a failure."""
+import errno
+import os
+from pathlib import Path
+import time
+
+if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+    raise SystemExit('Not Crown')
+for _ in range(30):
+    try:
+        state = dict(line.split('=', 1) for line in Path('/run/ztoscorenetworking/status').read_text().splitlines() if '=' in line)
+        if state.get('sim') in ('pin', 'puk', 'absent', 'error'):
+            print('CROWN_NETWORK_WAITING_FOR_SIM'); break
+        if state.get('sim') == 'ready':
+            if state.get('call') != 'idle' or state.get('data') != '0' or state.get('airplane') != '0':
+                print('CROWN_NETWORK_SELECTION_SKIPPED_BUSY'); break
+            fd = os.open('/run/ztoscorenetworking.ctl', os.O_WRONLY | os.O_NONBLOCK)
+            try: os.write(fd, b'at AT+COPS=0\n')
+            finally: os.close(fd)
+            print('CROWN_NETWORK_AUTOMATIC_SELECTION'); break
+    except OSError as e:
+        if e.errno not in (errno.ENOENT, errno.ENXIO): raise
+    time.sleep(1)
+else:
+    # Keep the daemon available to accept PIN entry or a later card insertion.
+    print('CROWN_NETWORK_SELECTION_DEFERRED')

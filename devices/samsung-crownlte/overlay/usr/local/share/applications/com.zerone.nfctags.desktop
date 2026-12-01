@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=NFC Tags
+Exec=/usr/local/bin/crown-nfc
+Icon=network-wireless
+Categories=Utility;
+Terminal=false

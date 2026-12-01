@@ -2,7 +2,8 @@
 // 50-ztos-devices.rules. This grants no arbitrary systemd or module access.
 var crownUnits = [
     "crown-charge.service", "crown-audio.service", "crown-haptic.service",
-    "crown-led.service", "crown-score.service", "crown-bluetooth.service", "crown-bluetooth-ready.service",
+    "crown-led.service", "crown-score.service", "crown-nfc.service", "crown-spen.service",
+    "crown-bluetooth.service", "crown-bluetooth-ready.service",
     "crown-modem-prepare.service", "crown-modem-boot.service", "crown-network.service",
     "crown-modem-check.service", "crown-sensorhub.service", "crown-sensord.service"
 ];

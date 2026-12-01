@@ -13,7 +13,7 @@
  *    shell ("modem" on its control pipe) whenever any of it changes;
  *  - also notes the Wi-Fi link's strength (from `iw`, so that the shell
  *    itself never waits on a program);
- *  - takes, on /run/ztoscorenetworking.ctl (anyone may write):
+ *  - takes, on /run/ztoscorenetworking.ctl (root/wheel may write):
  *	airplane on|off		the radio off (AT+CFUN=4) or on (AT+CFUN=1)
  *	data on|off		whether mobile data is wanted. Kept, and shown by
  *				the shell, but no connection is made yet: see
@@ -28,6 +28,7 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dirent.h>
+#include <grp.h>
 #include <pwd.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -47,6 +48,7 @@
 #include <linux/rtnetlink.h>
 #include <time.h>
 #include <unistd.h>
+#include "../core/sim-state.h"
 
 #define AT_DEV		"/dev/umts_router"
 #define CTL		"/run/ztoscorenetworking.ctl"
@@ -121,6 +123,8 @@ static void tell_shell(const char *line)
 	}
 }
 
+static bool pin_pending;
+static char pin_result[24];
 static long ms(void);
 static double ipc_last_rx;	/* boot time (s) of the last frame from the CP on umts_ipc0 */
 
@@ -143,6 +147,7 @@ static void publish(void)
 	if (bars <= 0 && (reg == 1 || reg == 5))
 		bars = 3;
 	fprintf(f, "call_result=%s\n", call_result);
+	fprintf(f, "pin_interface=1\npin_pending=%d\npin_result=%s\n", pin_pending, pin_result);
 	fprintf(f, "call=%s\ncall_number=%s\n", now.call[0] ? now.call : "idle", now.call_number);
 	fprintf(f, "sim=%s\noperator=%s\nbars=%d\nregistered=%s\ntech=%s\nairplane=%d\ndata=%d\ndata_on=%d\n"
 		"ip=%s\nwifi_bars=%d\ndata_held=%d\n",
@@ -202,7 +207,9 @@ static void next_at(void)
 	snprintf(sent, sizeof(sent), "%s", queue[q_head]);
 	char out[620];
 	int n = snprintf(out, sizeof(out), "%s\r", sent);
-	if (write(at_fd, out, n) != n) {
+	ssize_t count = write(at_fd, out, n);
+	if (ztos_at_contains_pin(sent)) explicit_bzero(out, sizeof(out));
+	if (count != n) {
 		/* The port opens as soon as the driver is in, but refuses writes
 		 * (EPERM) until the CP is online, after cbd has booted it: keep the
 		 * command at the head and try again in a second. Dropping it lost
@@ -211,11 +218,17 @@ static void next_at(void)
 			write_retry_at = ms() + 1000;
 			return;
 		}
-		fprintf(stderr, "ztoscorenetworkingd: write %s: %s\n", sent, strerror(errno));
+		fprintf(stderr, "ztoscorenetworkingd: write %s: %s\n", ztos_at_log_label(sent), strerror(errno));
+		if (ztos_at_contains_pin(sent)) {
+			pin_pending = false; snprintf(pin_result, sizeof(pin_result), "transport-error");
+			written_once = false;
+			explicit_bzero(queue[q_head], sizeof(queue[q_head])); explicit_bzero(sent, sizeof(sent));
+		}
 		q_head = (q_head + 1) % MAX_QUEUE;
 		q_len--;
 		return;
 	}
+	if (ztos_at_contains_pin(queue[q_head])) explicit_bzero(queue[q_head], sizeof(queue[q_head]));
 	q_head = (q_head + 1) % MAX_QUEUE;
 	q_len--;
 	/* ATA answers the call (the caller hears it taken) but this modem never
@@ -829,7 +842,7 @@ static void on_line(char *l)
 		!strncmp(l, "+CMS ERROR", 10);
 	if (busy && raw_at[0] && !strcmp(sent, raw_at)) {
 		/* the answer to an "at" from the control pipe, every line of it */
-		fprintf(stderr, "ztoscorenetworkingd: %s => %s\n", sent, l);
+		if (!ztos_at_contains_pin(sent)) fprintf(stderr, "ztoscorenetworkingd: %s => %s\n", sent, l);
 		if (final)
 			raw_at[0] = 0;
 	}
@@ -849,6 +862,13 @@ static void on_line(char *l)
 		return;
 	}
 	if (final) {
+		bool pin_command = ztos_at_contains_pin(sent);
+		if (pin_command) {
+			pin_pending = false;
+			written_once = false;
+			snprintf(pin_result, sizeof(pin_result), "%s", !strcmp(l, "OK") ? "accepted" : "rejected");
+			if (!strcmp(l, "OK")) queue_at("AT+CPIN?");
+		}
 		/* a modem that is up says OK, or refuses with a CME/CMS code; a dead
 		 * one says a bare ERROR, or nothing */
 		if (!strcmp(l, "OK") || !strncmp(l, "+CME ERROR", 10) || !strncmp(l, "+CMS ERROR", 10))
@@ -870,21 +890,24 @@ static void on_line(char *l)
 		if (strcmp(l, "OK") && !strncmp(sent, "ATD", 3))
 			call_set("", "");
 		if (strcmp(l, "OK"))
-			fprintf(stderr, "ztoscorenetworkingd: %s -> %s\n", sent, l);
+			fprintf(stderr, "ztoscorenetworkingd: %s -> %s\n", ztos_at_log_label(sent), l);
 		if (!strcmp(l, "OK") && !strncmp(sent, "AT+CMGS", 7) && sms_parts) {
 			if (!sms_confirmed) sms_finish(false);
 			else if (++sms_part == sms_parts) sms_finish(true);
 			else sms_next();
 		}
 		busy = false;
+		if (pin_command) explicit_bzero(sent, sizeof(sent));
 		return;
 	}
 	if (!strncmp(l, "+CPIN:", 6)) {
 		const char *s = l + 6 + strspn(l + 6, " ");
-		snprintf(now.sim, sizeof(now.sim), "%s", !strcmp(s, "READY") ? "ready" :
-			strstr(s, "PUK") ? "puk" : strstr(s, "PIN") ? "pin" : "error");
+		bool unlocked = (!strcmp(now.sim, "pin") || !strcmp(now.sim, "puk")) && !strcmp(s, "READY");
+		snprintf(now.sim, sizeof(now.sim), "%s", ztos_sim_from_cpin(s));
 		if (!strcmp(s, "READY") && !net_set)
 			queue_at("AT+CIMI");	/* the SIM's network, for net_configure */
+		if (strcmp(s, "READY")) { net_set = false; sim_mccmnc[0] = 0; }
+		if (unlocked && !now.call[0] && !now.data && !now.airplane) queue_at("AT+COPS=0");
 	} else if (!strncmp(sent, "AT+CIMI", 7) && strlen(l) >= 6 && strspn(l, "0123456789") == strlen(l)) {
 		snprintf(sim_mccmnc, sizeof(sim_mccmnc), "%.6s", l);	/* MCC, and an MNC of 2 or 3 */
 		if (!net_set)
@@ -1991,7 +2014,8 @@ static void ipc_readable(void)
 
 static void command(char *l)
 {
-	if (strncmp(l, "sms ", 4) && strncmp(l, "smse ", 5))
+	if (strncmp(l, "sms ", 4) && strncmp(l, "smse ", 5) && strncmp(l, "pin ", 4) &&
+	    !(!strncmp(l, "at ", 3) && ztos_at_contains_pin(l + 3)))
 		fprintf(stderr, "ztoscorenetworkingd: asked: %.40s\n", l);
 	if (!strcmp(l, "screen off") || !strcmp(l, "screen on")) {
 		/* from zrnperfd: with the screen off nobody is looking at the bars */
@@ -2119,7 +2143,16 @@ static void command(char *l)
 		now.data = false;
 		now.ip[0] = 0;
 		data_tried_at = ms() - 22000;	/* in a few seconds, once it is down */
+	} else if (!strncmp(l, "pin ", 4)) {
+		/* One explicit request only. Never guess/retry a rejected PIN. */
+		if (!strcmp(now.sim, "pin") && !pin_pending && ztos_sim_pin_valid(l + 4) && q_len < MAX_QUEUE) {
+			pin_pending = true; snprintf(pin_result, sizeof(pin_result), "pending");
+			written_once = false;
+			queue_at("AT+CPIN=\"%s\"", l + 4);
+		}
+		explicit_bzero(l, strlen(l));
 	} else if (!strncmp(l, "at ", 3)) {
+		if (ztos_at_contains_pin(l + 3)) { explicit_bzero(l, strlen(l)); return; }
 		queue_at("%s", l + 3);	/* one raw AT command, for finding things out */
 		snprintf(raw_at, sizeof(raw_at), "%s", l + 3);
 	} else if (!strncmp(l, "ipc ", 4)) {
@@ -2419,8 +2452,10 @@ int main(int argc, char **argv)
 	ipc_fd = open("/dev/umts_ipc0", O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	rfs_fd = open("/dev/umts_rfs0", O_RDWR | O_NONBLOCK | O_CLOEXEC);
 	unlink(CTL);
-	mkfifo(CTL, 0666);
-	chmod(CTL, 0666);
+	mkfifo(CTL, 0600);
+	struct group *control_group = getgrnam("wheel");
+	if (control_group && !chown(CTL, 0, control_group->gr_gid)) chmod(CTL, 0620);
+	else chmod(CTL, 0600);
 	ctl_fd = open(CTL, O_RDWR | O_NONBLOCK | O_CLOEXEC);
 
 	at_setup();
@@ -2573,7 +2608,12 @@ int main(int argc, char **argv)
 		else if (wifi_up_since || now.data_held)
 			wifi_hold();	/* the hold-off timer, or the switch changed */
 		if (busy && ms() - sent_at > AT_TIMEOUT_MS) {
-			fprintf(stderr, "ztoscorenetworkingd: %s: no answer\n", sent);
+			fprintf(stderr, "ztoscorenetworkingd: %s: no answer\n", ztos_at_log_label(sent));
+			if (ztos_at_contains_pin(sent)) {
+				pin_pending = false; snprintf(pin_result, sizeof(pin_result), "timeout");
+				written_once = false;
+				explicit_bzero(sent, sizeof(sent));
+			}
 			if (!strncmp(sent, "AT+CMGS", 7)) sms_finish(false);
 			busy = false;
 		}

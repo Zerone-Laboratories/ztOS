@@ -28,6 +28,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build-root", type=Path, required=True)
     ap.add_argument("--size-gb", type=int, default=10)
+    ap.add_argument("--jobs", type=int, choices=range(1, 5), default=2,
+                    help="limit native compilation so the phone remains usable")
     ap.add_argument("--fresh", action="store_true")
     ap.add_argument("--resume-config", action="store_true",
                     help="resume after a failed device layer, using the already built userspace")
@@ -56,6 +58,7 @@ def main():
     from ztos_installer import build
     build.WORK = work / "rootfs-build"
     build.PKGCACHE = work / "pkg-cache"
+    build.STAGE = build.STAGE.replace('make -j"$(nproc)"', f'make -j{args.jobs}')
     build.TARBALL = tarball
     # Upstream now selects through Settings.tarball / TARBALLS. Keep the
     # signature-verified private input instead of falling back to a download.

@@ -1,0 +1,28 @@
+[Unit]
+Description=Crown NFC read-only tag service
+After=crown-bluetooth-ready.service dbus.service
+Requires=crown-bluetooth-ready.service
+ConditionPathExists=/usr/local/lib/crownlte/peripherals/crown-nfc.ko
+StartLimitIntervalSec=60
+StartLimitBurst=2
+
+[Service]
+Type=dbus
+BusName=org.ztos.CrownNFC
+ExecStartPre=/usr/local/sbin/crown-nfc-load
+ExecStart=/usr/local/bin/crown-nfc --service
+ExecStopPost=-/usr/bin/rmmod crown_nfc
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+UMask=0077
+RuntimeDirectory=crown-nfc
+RuntimeDirectoryMode=0755
+ReadWritePaths=/run/crown-nfc
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -33,6 +33,10 @@ cp -a "$REPO/devices/samsung-crownlte/overlay/usr/local/share/applications/." "$
 install -m644 "$REPO/ztmetro/settings/ztsettings.desktop" "$REPO/ztmetro/devtest/zrndevtest.desktop" "$KIT/usr/local/share/applications/"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-media.py" "$KIT/usr/local/bin/crown-media"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-sensors.py" "$KIT/usr/local/bin/crown-sensors"
+install -m755 "$REPO/devices/samsung-crownlte/tools/crown-nfc.py" "$KIT/usr/local/bin/crown-nfc"
+install -m755 "$REPO/devices/samsung-crownlte/tools/crown-sim.py" "$KIT/usr/local/bin/crown-sim"
+mkdir -p "$KIT/etc/systemd/user/default.target.wants"
+ln -sfn /etc/systemd/user/crown-sim-watch.service "$KIT/etc/systemd/user/default.target.wants/crown-sim-watch.service"
 # Preserve the installed ARM64 browser; the Crown launcher only changes its
 # buffer-layout environment. Never replace this payload with a host executable.
 (cd "$B/crown-browser" && sha256sum -c superscan.bin.sha256)
@@ -45,8 +49,17 @@ PY
 mkdir -p "$KIT/usr/local/lib/crownlte/browser"
 install -m755 "$B/crown-browser/superscan.bin" "$KIT/usr/local/lib/crownlte/browser/"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-superscan" "$KIT/usr/local/bin/superscan"
-for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score; do
+for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score crown-peripheral-load crown-nfc-load crown-spen; do
     install -m755 "$REPO/devices/samsung-crownlte/tools/$name" "$KIT/usr/local/sbin/$name"
+done
+# Optional normal-mode modules, prepared against the original Crown DT and
+# tested natively. The loaders reject any other kernel configuration/release.
+for name in nfc spen; do
+    case "$name" in nfc) module=${CROWN_NFC_MODULE:-} ;; spen) module=${CROWN_SPEN_MODULE:-} ;; esac
+    if [ -n "$module" ]; then
+        install -Dm644 "$module" "$KIT/usr/local/lib/crownlte/peripherals/crown-$name.ko"
+        ln -sfn "/etc/systemd/system/crown-$name.service" "$KIT/etc/systemd/system/multi-user.target.wants/crown-$name.service"
+    fi
 done
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-diagnose.py" "$KIT/usr/local/sbin/crown-diagnose"
 mkdir -p "$KIT/vendor/ztos/ial"
@@ -117,33 +130,7 @@ Restart=no
 [Install]
 WantedBy=multi-user.target
 UNIT
-cat > "$KIT/usr/local/sbin/crown-network-select" <<'SH'
-#!/bin/sh
-set -eu
-exec python3 - <<'PY'
-import errno, os, time
-from pathlib import Path
-for tick in range(30):
-    try:
-        status = Path('/run/ztoscorenetworking/status').read_text()
-        if 'sim=ready\n' not in status:
-            time.sleep(1)
-            continue
-        fd = os.open('/run/ztoscorenetworking.ctl', os.O_WRONLY | os.O_NONBLOCK)
-        try:
-            os.write(fd, b'at AT+COPS=0\n')
-        finally:
-            os.close(fd)
-        break
-    except OSError as e:
-        if e.errno not in (errno.ENOENT, errno.ENXIO):
-            raise
-        time.sleep(1)
-else:
-    raise SystemExit('Modem control channel or SIM not ready')
-PY
-SH
-chmod 755 "$KIT/usr/local/sbin/crown-network-select"
+install -m755 "$REPO/devices/samsung-crownlte/tools/crown-network-select" "$KIT/usr/local/sbin/crown-network-select"
 for name in crown-audio crown-network crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score; do
     ln -sfn "/etc/systemd/system/$name.service" "$KIT/etc/systemd/system/multi-user.target.wants/$name.service"
 done

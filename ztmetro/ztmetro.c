@@ -93,6 +93,7 @@
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_tablet_tool.h>
+#include "core/sim-state.h"
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layer.h>
 #include <wlr/types/wlr_buffer.h>
@@ -487,7 +488,7 @@ struct zt_pointer_device {
 struct zt_tablet_device {
 	struct zt_server *server;
 	struct wlr_tablet *tablet;
-	struct wl_listener axis, tip, destroy;
+	struct wl_listener axis, tip, proximity, destroy;
 	bool down;
 	double x, y;	/* the tool's place, 0-1 across the panel */
 };
@@ -4227,7 +4228,7 @@ static char *trim(char *s) {
  * actions puts one in each of the eight places; `quick` in the config). */
 enum quick {
 	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_LOCATION,
-	Q_BRIGHTNESS, Q_SETTINGS, Q_VIBRATE, Q_NONE, Q_COUNT,
+	Q_BRIGHTNESS, Q_SETTINGS, Q_VIBRATE, Q_NONE, Q_NFC, Q_COUNT,
 };
 static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
 	{ "wifi", "wifi", "WI-FI" }, { "data", "", "MOBILE DATA" },
@@ -4235,6 +4236,7 @@ static const struct { const char *id, *icon, *label; } QUICK[Q_COUNT] = {
 	{ "rotation", "rotation", "ROTATION LOCK" }, { "flashlight", "flashlight", "FLASHLIGHT" },
 	{ "location", "location", "LOCATION" }, { "brightness", "brightness", "BRIGHTNESS" },
 	{ "settings", "gear", "ALL SETTINGS" }, { "vibrate", "", "VIBRATION" }, { "none", "", "" },
+	{ "nfc", "", "NFC TAGS" },
 };
 static const int QUICK_DEFAULT[8] = {
 	Q_WIFI, Q_DATA, Q_BLUETOOTH, Q_AIRPLANE, Q_ROTATION, Q_FLASHLIGHT, Q_BRIGHTNESS, Q_SETTINGS,
@@ -8201,7 +8203,7 @@ static void status_row(struct zt_server *server, cairo_t *cr, bool details, bool
 		/* the SIM, by its network's name */
 		const char *sim = server->cell_airplane ? "airplane mode" :
 			!server->cell_known ? "No service" :
-			strcmp(server->cell_sim, "ready") != 0 ? "No SIM" :
+			strcmp(server->cell_sim, "ready") != 0 ? ztos_sim_label(server->cell_sim) :
 			server->cell_operator[0] ? server->cell_operator :
 			strcmp(server->cell_reg, "searching") == 0 ? "Searching..." : "No service";
 		draw_text(cr, sim, FONT_REGULAR, size, 14, y, 0, 0, false);
@@ -9095,6 +9097,16 @@ static int shade_hit(struct zt_server *server, double x, double y) {
 }
 
 /* One quick action, drawn with its top left corner at the origin. */
+static int nfc_reader_state(void) {
+	char state[24] = {0};
+	FILE *f = fopen("/run/crown-nfc/status", "r");
+	if (!f) return 0;
+	bool read = fgets(state, sizeof(state), f) != NULL;
+	fclose(f);
+	if (!read) return 0;
+	return !strcmp(state, "scanning\n") ? 2 : !strcmp(state, "ready\n") ? 1 : 0;
+}
+
 static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double w, double h) {
 	int q = server->quick[i];
 	bool light = shell_light(server);
@@ -9112,12 +9124,13 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 	 * Bluetooth or the flashlight while their drivers are not there: shown,
 	 * faint, and not pretending to switch */
 	bool missing = q == Q_LOCATION ||
+		(q == Q_NFC && !nfc_reader_state()) ||
 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
-		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
+		q == Q_ROTATION ? server->rotation_lock : q == Q_NFC ? nfc_reader_state() == 2 : q == Q_BRIGHTNESS;
 	bool desk_q = server->desk_avail && q == Q_FLASHLIGHT;	/* the flashlight's place: Desktop Mode */
 	if (desk_q) {
 		missing = false;
@@ -9143,6 +9156,13 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		/* the bars with the data's arrow over them */
 		draw_signal(cr, 8, 8 + 17, 22, 14, 5, -1, ink, ink, ink);
 		draw_data_arrow(cr, 8, 8, 7, ink, ink, ink);
+	} else if (q == Q_NFC) {
+		draw_text(cr, "N", FONT_SEMIBOLD, 18, 8, 6, 24, 24, false);
+		cairo_set_line_width(cr, 1.3);
+		for (int arc = 0; arc < 2; arc++) {
+			cairo_arc(cr, 16, 17, 12 + arc * 4, -0.75, 0.75);
+			cairo_stroke(cr);
+		}
 	} else if (q == Q_VIBRATE) {
 		/* a phone standing, and the lines of its shaking either side */
 		cairo_set_line_width(cr, 1.6);
@@ -9167,6 +9187,8 @@ static void shade_tile_draw(struct zt_server *server, cairo_t *cr, int i, double
 		snprintf(label, sizeof(label), "%s", server->desk_mode ? "TABLET MODE" : "DESKTOP MODE");
 	} else if (q == Q_BRIGHTNESS) {
 		snprintf(label, sizeof(label), "BRIGHTNESS %d%%", server->shade_brightness);
+	} else if (q == Q_NFC && on) {
+		snprintf(label, sizeof(label), "NFC SCANNING");
 	} else {
 		snprintf(label, sizeof(label), "%s", QUICK[q].label);
 	}
@@ -9323,12 +9345,13 @@ static void notes_build(struct zt_server *server) {
 static uint64_t shade_tile_sig(struct zt_server *server, int i, double w, double h) {
 	int q = server->quick[i];
 	bool missing = q == Q_LOCATION ||
+		(q == Q_NFC && !nfc_reader_state()) ||
 		(q == Q_FLASHLIGHT && access(TORCH_PATH, W_OK) != 0) ||
 		(q == Q_BLUETOOTH && access("/sys/class/bluetooth/hci0", F_OK) != 0);
 	bool on = q == Q_WIFI ? server->shade_wifi : q == Q_AIRPLANE ? server->shade_airplane :
 		q == Q_DATA ? server->cell_data_on : q == Q_VIBRATE ? server->haptics_enabled :
 		q == Q_FLASHLIGHT ? server->shade_torch : q == Q_BLUETOOTH ? server->shade_bt :
-		q == Q_ROTATION ? server->rotation_lock : q == Q_BRIGHTNESS;
+		q == Q_ROTATION ? server->rotation_lock : q == Q_NFC ? nfc_reader_state() == 2 : q == Q_BRIGHTNESS;
 	uint64_t s = (uint64_t)q;
 	if (q == Q_FLASHLIGHT && server->desk_avail) {
 		s = s * 31 + 2 + (uint64_t)server->desk_mode;	/* Desktop Mode's tile */
@@ -12782,6 +12805,12 @@ static void shade_activate(struct zt_server *server, int index) {
 		shade_set_open(server, false);
 		launch_cmd(server, "ztsettings");
 		break;
+	case 100 + Q_NFC:
+		if (!nfc_reader_state()) break;
+		hap(server, HAP_TAP, HG_SYSTEM);
+		shade_set_open(server, false);
+		launch_cmd(server, "crown-nfc");
+		break;
 	case 8: /* CLEAR ALL */
 		server->n_notes = 0;
 		server->notes_dirty = true;
@@ -14740,6 +14769,18 @@ static void perf_tell(const char *command) {
 	pipe_tell("/run/zrnperfd.ctl", command);
 }
 
+/* Crown keeps the S9 clock daemon disabled. Forward only screen policy to
+ * its sensor/modem daemons when there is no perfd reader to do that work. */
+static void crown_screen_tell(bool on) {
+	const char *enabled = getenv("ZTOS_CROWN_SCREEN_BRIDGE");
+	if (!enabled || strcmp(enabled, "1")) return;
+	int fd = open("/run/zrnperfd.ctl", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd >= 0) { close(fd); return; }
+	const char *command = on ? "screen on\n" : "screen off\n";
+	pipe_tell("/run/ztoscsf-sensord.ctl", command);
+	pipe_tell("/run/ztoscorenetworking.ctl", command);
+}
+
 /* The volume keys: a banner drops from the top with the level, as a count
  * out of thirty, and goes again two seconds after the last press. */
 /* The audio outputs, for the banner's last row. pactl is asked in the
@@ -15418,6 +15459,7 @@ static void screen_set(struct zt_server *server, bool on) {
 	}
 	wlr_output_state_finish(&state);
 	server->screen_on = on;
+	crown_screen_tell(on);
 	if (on) {
 		server->screen_on_ms = now_ms() | 1;	/* (for the sensor's `instant`: rot_step) */
 	}
@@ -18728,6 +18770,16 @@ static void tablet_tip(struct wl_listener *listener, void *data) {
 	device->down = down;
 }
 
+static void tablet_proximity(struct wl_listener *listener, void *data) {
+	struct zt_tablet_device *device = wl_container_of(listener, device, proximity);
+	struct wlr_tablet_tool_proximity_event *event = data;
+	if (event->state == WLR_TABLET_TOOL_PROXIMITY_OUT && device->down) {
+		/* A lost tip-up must not leave the emulated finger held forever. */
+		touch_end(device->server, PEN_TOUCH_ID, event->time_msec, true);
+		device->down = false;
+	}
+}
+
 static void tablet_destroy(struct wl_listener *listener, void *data) {
 	struct zt_tablet_device *device = wl_container_of(listener, device, destroy);
 	if (device->down) {
@@ -18735,6 +18787,7 @@ static void tablet_destroy(struct wl_listener *listener, void *data) {
 	}
 	wl_list_remove(&device->axis.link);
 	wl_list_remove(&device->tip.link);
+	wl_list_remove(&device->proximity.link);
 	wl_list_remove(&device->destroy.link);
 	free(device);
 }
@@ -19731,6 +19784,8 @@ static void server_new_input(struct wl_listener *listener, void *data) {
 		wl_signal_add(&tablet->tablet->events.axis, &tablet->axis);
 		tablet->tip.notify = tablet_tip;
 		wl_signal_add(&tablet->tablet->events.tip, &tablet->tip);
+		tablet->proximity.notify = tablet_proximity;
+		wl_signal_add(&tablet->tablet->events.proximity, &tablet->proximity);
 		tablet->destroy.notify = tablet_destroy;
 		wl_signal_add(&device->events.destroy, &tablet->destroy);
 		wlr_log(WLR_INFO, "pen, its tip used as a finger: %s", device->name);
@@ -24381,6 +24436,7 @@ static void server_new_output(struct wl_listener *listener, void *data) {
 	server->lock_y = (float)-server->height;
 
 	server->screen_on = true;
+	crown_screen_tell(true);
 	damage(server);
 
 	wd_init(server);	/* Waydroid's state, for the Android apps' badges */

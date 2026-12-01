@@ -8,9 +8,10 @@ persistent state; the read-only and software-rendering descriptions below
 document the earlier bring-up stages. This is source for an experimental port,
 not a ready-to-flash release or a tested general-purpose installer.
 The first port was based on ztOS commit `d049080cc2d8e04e8bd4fb40f18f0be19160de61`
-and its pinned S9+ submodule. The 0.2.3 integration branch uses upstream
-`2360ba9ba5b34952d18faa33002f32bee018bebc`; its shell and native apps were
-tested live on Note9 on 2026-11-27, with the existing kernel/base image.
+and its pinned S9+ submodule. The latest integration branch uses upstream
+`93978f8d181a1962ffc88dcb60cfbe380d552871` (0.2.3-BETA-1.3). The earlier
+`2360ba9` shell/native-app update was tested on 2026-11-27. The December
+base-image build and NFC/SIM tests are detailed in [BRINGUP.md](BRINGUP.md).
 The updated interface, touch, persistent state and automatic SIM/home/4G
 registration survived a controlled shutdown and user restart. The sensor hub
 now supplies live samples after a recovery-to-system restart, but independent
@@ -20,6 +21,11 @@ boot clock. Eleven OSIAL interfaces answer; the latest feature kit still needs
 post-reboot acceptance. The optional sensor readiness wait does not hold up
 graphical startup. Call audio, Android/Binder,
 cameras, S Pen, GNSS and suspend still need hardware work or validation.
+NFC tag reading and the automatic SIM PIN dialog have now been tested on
+the phone. The latest S Pen revision passed a repeated pen/finger test
+after correcting a finger-touch regression and a later pen freeze. Its
+module is optional in the source kit builder and enabled on this test phone;
+longer reliability and post-boot acceptance are pending.
 The Note9 Sensors app adds a relative spirit level, saved zero, live sensor
 readings and software-dimming control; it was rendered and tested with live
 OSIAL data on 2026-11-30.

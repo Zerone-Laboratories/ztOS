@@ -110,10 +110,13 @@ def packages(target: str) -> list:
     return names
 
 
-def check_host(arch: str = "aarch64"):
+def check_host(arch: str = "aarch64", target: str = "qemu"):
     """What building needs on this computer."""
     missing = []
-    for tool in ("unshare", "newuidmap", "bsdtar", "mkfs.fat", "mcopy", "mmd", "sfdisk", "python3", "xz"):
+    tools = ["unshare", "newuidmap", "bsdtar", "python3", "xz"]
+    if target == "qemu":
+        tools += ["mkfs.fat", "mcopy", "mmd", "sfdisk"]
+    for tool in tools:
         if shutil.which(tool) is None:
             missing.append(tool)
     if not Path("/usr/bin/mke2fs").exists() and not Path("/usr/sbin/mke2fs").exists():
@@ -234,6 +237,11 @@ if [ "$TARGET" = starlte ] || [ "$TARGET" = crownlte ]; then
 	# the kernel is ztOS's own boot image there, never a package
 	sed -i 's/^#\?IgnorePkg *=.*/IgnorePkg   = linux-aarch64 linux-aarch64-headers/' "$R/etc/pacman.conf"
 fi
+
+# A local USB package cache can fill a large package before sending its first
+# byte. Keep signing checks; the transfer program/service still bounds errors.
+sed -i 's/^#\?DisableDownloadTimeout/DisableDownloadTimeout/' "$R/etc/pacman.conf"
+grep -q '^DisableDownloadTimeout' "$R/etc/pacman.conf" || sed -i '/^\[options\]/a DisableDownloadTimeout' "$R/etc/pacman.conf"
 
 step "setting up package signing keys"
 KEYRING=archlinuxarm; [ "$ARCH" = aarch64 ] || KEYRING=archlinux
@@ -425,6 +433,11 @@ for u in ${DEVICE_OFF:-}; do
 done
 
 step "tidying up"
+# A build can borrow the native host's temporary loopback USB package cache.
+# That cache is not a usable update mirror on the installed phone.
+if [ "$ARCH" = aarch64 ] && grep -Eq '^Server[[:space:]]*=[[:space:]]*https?://(127\.0\.0\.1|localhost|\[::1\])[:/]' "$R/etc/pacman.d/mirrorlist"; then
+	printf 'Server = http://mirror.archlinuxarm.org/$arch/$repo\n' > "$R/etc/pacman.d/mirrorlist"
+fi
 rm -f "$R/etc/resolv.conf"; ln -sf /run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
 rm -rf "$R/tmp/"* "$R/var/log/pacman.log"
 install -d "$R/etc/ztos"
@@ -613,7 +626,7 @@ def output(s: Settings) -> Path:
 
 
 def build(s: Settings) -> Path:
-    check_host(s.machine)
+    check_host(s.machine, s.target)
     fetch_tarball(s.machine)
     log = s.dir / "build.log"
     rootimg = output(s)

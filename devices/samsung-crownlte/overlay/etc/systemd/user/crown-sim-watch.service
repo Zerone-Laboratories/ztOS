@@ -1,0 +1,11 @@
+[Unit]
+Description=Open the SIM PIN dialog when the modem reports a locked SIM
+
+[Service]
+ExecStart=/usr/local/bin/crown-sim --watch
+Environment=WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

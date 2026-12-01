@@ -1,0 +1,26 @@
+#!/usr/bin/python3
+"""Load only a Crown peripheral built for the verified #16 configuration."""
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+if len(sys.argv) != 2 or sys.argv[1] not in ('nfc', 'spen'):
+    raise SystemExit('Usage: crown-peripheral-load nfc|spen')
+if b'samsung,crownlte' not in Path('/proc/device-tree/compatible').read_bytes().split(b'\0'):
+    raise SystemExit('Not Crown')
+with gzip.open('/proc/config.gz', 'rt') as f:
+    text = '\n'.join(sorted(line for line in f.read().splitlines() if line.startswith('CONFIG_'))) + '\n'
+if hashlib.sha256(text.encode()).hexdigest() != '97ad906cae78d9b1c5cbd7a86f04fa4d94e3178210dfd72b5335967b9709ac17':
+    raise SystemExit('Peripheral module kernel configuration mismatch')
+name = 'crown-' + sys.argv[1]
+module = Path('/usr/local/lib/crownlte/peripherals') / (name + '.ko')
+version = subprocess.check_output(['modinfo', '-F', 'vermagic', str(module)], text=True).split()[0]
+if version != os.uname().release:
+    raise SystemExit('Peripheral module kernel release mismatch')
+if sys.argv[1] == 'nfc' and not Path('/sys/bus/i2c/devices/96-0022').exists():
+    raise SystemExit('Crown shared GPIO expander is not ready')
+if not (Path('/sys/module') / name.replace('-', '_')).exists():
+    subprocess.run(['insmod', str(module)], check=True, timeout=10)
