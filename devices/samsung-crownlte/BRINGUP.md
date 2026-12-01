@@ -1,5 +1,29 @@
 # Note9 functional bring-up
 
+## Audio recovery and experimental SD host: 2026-12-01
+
+PipeWire's first startup failed when the explicit Crown microphone adapter
+could not open PCM device 2 (`EIO`). The capture object was mandatory, so
+this also stopped all playback and exhausted the socket activation limits.
+Its configuration now uses `flags = [ nofail ]`: a capture initialization
+failure no longer prevents the audio server from starting. After confirming
+that the modem was idle, the stale Earpiece mixer route was switched off and
+the user audio services were restarted, without a phone reboot. The speaker
+filter was selected, the microphone node returned, and the user confirmed
+three test tones were audible. The configuration is in the existing kit;
+cold-start microphone readiness and modem voice audio still need validation.
+
+A private, nonpersistent SD host prototype now detects the inserted 128 GB
+SDXC card as a 116.1 GiB read-only `mmcblk0`. This required both stock 2.8 V
+rails (VMMC LDO31 and VQMMC LDO2), the FSYS1 clock gates, GPIO routing and
+Samsung's controller timing layout. Reads still time out before any data
+bytes arrive, including a one-bit, low-clock PIO test with the stock legacy
+DQS flags. The partition table and filesystem cannot yet be read, so there
+is no SD mount path. No format or card data writes were performed. The exact
+kernel's exFAT module was also built and loaded, but no exFAT card mount has
+been validated; NTFS remains unsupported. These experimental modules are
+not included in the persistent kit.
+
 ## Storage and graphics compatibility follow-up: 2026-12-01
 
 This phone's UFS user LUN reports 127,943,049,216 bytes (127.94 decimal GB),
@@ -46,15 +70,10 @@ reported idle, SIM ready, home/4G and retained `data_on=1`; the compositor
 reported call-over/proximity-off. Full two-way call audio and a real call
 ending at either side remain acceptance tests.
 
-A microSD card is physically present, but this build exposes no MMC host or
-SD block device: the controller is absent from its DT. MMC/DW-Exynos, FAT and
-ext4 are built in; exFAT, NTFS and NTFS3 are disabled. The original Crown DT
-locates the controller at 0x11500000, card detection on GPA1-5, SD signals on
-GPF1 and vmmc on S2MPS18 LDO31 at 2.8 V. Stock SD clocks belong to FSYS1, not
-FSYS0. The stock controller's CLKSEL divider differs from the generic mainline
-Exynos timing layout, so a generic compatible string is insufficient evidence
-to enable it. Controller bring-up and existing-card read/mount validation are
-still outstanding; no card mount or formatting is claimed.
+The base DT has no SD controller node. MMC/DW-Exynos, FAT and ext4 are built
+in; exFAT, NTFS and NTFS3 are disabled in the base configuration. The private
+module experiment described above adds a host without replacing BOOT or DT,
+but it does not yet provide usable card access.
 
 ## NFC, SIM unlock and base update: 2026-12-01
 
