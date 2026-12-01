@@ -25,8 +25,12 @@ COMMIT=@COMMIT@
 SHA256=@SHA256@
 NAME=ztmetro-desktop-alpha-x86_64
 URL=${ZTMETRO_URL:-https://github.com/Zerone-Laboratories/ztOS/releases/download/$TAG/$NAME.tar.gz}
-FONTS_URL=https://raw.githubusercontent.com/Zerone-Laboratories/ztOS/$COMMIT/os/overlay/usr/local/share/fonts/segoe
-FONTS="SegMDL2.ttf Segoe_EULA.txt segoeui.ttf segoeuib.ttf segoeuil.ttf segoeuisl.ttf seguisb.ttf seguisym.ttf"
+# the fonts and their fontconfig rule, from the commit that has them all (the
+# boot font, segoe_slboot.ttf, came after the release's own commit)
+FONTS_REF=e489d24
+FONTS_URL=https://raw.githubusercontent.com/Zerone-Laboratories/ztOS/$FONTS_REF/os/overlay/usr/local/share/fonts/segoe
+FONTS_CONF_URL=https://raw.githubusercontent.com/Zerone-Laboratories/ztOS/$FONTS_REF/os/overlay/etc/fonts/conf.d/45-ztos-segoe.conf
+FONTS="SegMDL2.ttf Segoe_EULA.txt segoeui.ttf segoeuib.ttf segoeuil.ttf segoeuisl.ttf seguisb.ttf seguisym.ttf segoe_slboot.ttf"
 SHARE=/usr/local/share/ztmetro-alpha
 
 # what the shell and its apps link against or call
@@ -82,7 +86,7 @@ cat <<MSG
   This will:
     - $( [ -n "$UPGRADE" ] && echo "upgrade the whole system (--upgrade: pacman -Syu) and install the shell's packages" || echo "install the shell's missing packages (pacman -S --needed); the system is not upgraded")
     - put the shell in /usr/local and a "ztMETRO" session in your login menu
-    - fetch the Segoe UI fonts (Microsoft's; their licence comes with them)
+    - fetch the Segoe fonts, Segoe Boot's progress ring among them (Microsoft's; their licence comes with them)
   Your login manager and other desktops are not changed.
 
 MSG
@@ -125,12 +129,17 @@ for p in ztmetro ztsettings ztapps; do
 	fi
 done
 
-say "Fetching the Segoe UI fonts"
+say "Fetching the Segoe fonts"
 $SUDO mkdir -p /usr/local/share/fonts/segoe
 for f in $FONTS; do
 	curl -fsSL -o "$tmp/$f" "$FONTS_URL/$f" && $SUDO install -m644 "$tmp/$f" "/usr/local/share/fonts/segoe/$f" ||
-		echo "  (could not fetch $f: the shell falls back to Selawik and Noto)"
+		echo "  (could not fetch $f: the shell falls back to Selawik and Noto, and draws its own progress ring)"
 done
+# the rule that keeps the boot font (which also calls itself "Segoe UI") to
+# its own name, so it never stands in for Segoe UI's text
+curl -fsSL -o "$tmp/45-ztos-segoe.conf" "$FONTS_CONF_URL" &&
+	$SUDO install -Dm644 "$tmp/45-ztos-segoe.conf" /etc/fonts/conf.d/45-ztos-segoe.conf ||
+	echo "  (could not fetch the fonts' fontconfig rule)"
 $SUDO fc-cache -f >/dev/null 2>&1 || true
 
 if [ -n "$USER_NAME" ]; then
