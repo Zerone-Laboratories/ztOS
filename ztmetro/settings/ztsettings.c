@@ -88,10 +88,12 @@ enum page {
 	PAGE_PASSCODE_ENTRY,	/* typing one: new, confirm, current */
 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
 	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
+	PAGE_STORAGE,
 	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
 };
 
 enum action {
+	ACT_STORAGE_REFRESH = 900,
 	ACT_PC_TOGGLE = 800, ACT_PC_CHANGE, ACT_PC_KEY, ACT_PC_BOX, ACT_PC_SUBMIT, ACT_PC_KIND, ACT_PC_ARCHIVE,
 	ACT_PC_KEY_DONE, ACT_PC_KEY_SAVE,
 	ACT_RINGTONE = 700,
@@ -1009,6 +1011,8 @@ static double draw_touch(cairo_t *cr) {
 	return y;
 }
 
+#include "storagepage.h"
+
 static double draw_main(cairo_t *cr) {
 	double y = zmc_pivot_next(cr, "system", "applications", ACT_OPEN_PAGE, PAGE_APPS);
 	char detail[128], wifi[96];
@@ -1068,6 +1072,8 @@ static double draw_main(cairo_t *cr) {
 
 	snprintf(detail, sizeof(detail), "3.5 GB RAM, swappiness %d", app.swappiness);
 	y = zmc_entry(cr, y, "virtual memory", detail, ACT_OPEN_PAGE, PAGE_VM);
+	storage_summary(detail, sizeof(detail));
+	y = zmc_entry(cr, y, "storage", detail, ACT_OPEN_PAGE, PAGE_STORAGE);
 
 	snprintf(detail, sizeof(detail), "Mali-G72 MP18 (%s), 60 FPS", app.gpu_gov);
 	y = zmc_entry(cr, y, "graphics", detail, ACT_OPEN_PAGE, PAGE_GPU);
@@ -2896,18 +2902,9 @@ static double draw_vm(cairo_t *cr) {
 	static const char *const algos[] = { "lzo-rle (Fastest)", "zstd (High Ratio)", "lz4 (Balanced)" };
 	y = picker(cr, y, "ZRAM compression algorithm", algos, 3, app.comp_algo_idx, ACT_COMP_ALGO_CYCLE);
 
-	struct statvfs fs;
-	if (statvfs("/", &fs) == 0) {
-		double total_disk = (double)fs.f_blocks * fs.f_frsize / 1e9;
-		double free_disk = (double)fs.f_bavail * fs.f_frsize / 1e9;
-		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-		zmc_text(cr, "UFS 2.1 Storage", FONT_REGULAR, 13, MARGIN, y, 0);
-		char disk_str[64];
-		snprintf(disk_str, sizeof(disk_str), "%.1f GB free of %.1f GB", free_disk, total_disk);
-		zmc_fg(cr);
-		zmc_text(cr, disk_str, FONT_REGULAR, 16, MARGIN, y + 20, 0);
-		y += 52;
-	}
+	char capacity[96];
+	storage_summary(capacity, sizeof(capacity));
+	y = zmc_entry(cr, y, "storage", capacity, ACT_OPEN_PAGE, PAGE_STORAGE);
 
 	return y + 20;
 }
@@ -3354,6 +3351,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_BATTERY: return draw_battery(cr);
 	case PAGE_CPU: return draw_cpu(cr);
 	case PAGE_VM: return draw_vm(cr);
+	case PAGE_STORAGE: return draw_storage(cr);
 	case PAGE_GPU: return draw_gpu(cr);
 	case PAGE_KEYBOARD: return draw_keyboard(cr);
 	case PAGE_ABOUT: return draw_about(cr);
@@ -3417,6 +3415,9 @@ static void activate(int action, int arg) {
 	}
 	switch (action) {
 	case ACT_NONE:
+		break;
+	case ACT_STORAGE_REFRESH:
+		zmc_redraw();
 		break;
 	case ACT_NAV_ICON:
 		if (arg >= 0 && arg <= 4) { app.nav_icon_idx = arg; config_save(); }
@@ -4250,6 +4251,7 @@ static bool back(void) {
 }
 
 static void arrived(int page) {
+	if (page == PAGE_STORAGE) zmc_every(2000, storage_tick);
 	if (page != PAGE_AUDIO) ringtone_stop();
 	if (page == PAGE_MAIN || page == PAGE_PASSCODE) pc_refresh();	/* the hub's line and the page */
 	if (page == PAGE_PASSCODE || page == PAGE_PASSCODE_ENTRY) zmc_every(1000, pc_tick);	/* a wait counts down */
@@ -4317,7 +4319,7 @@ static const struct zmc_app settings = {
 static const struct { const char *name; enum page page; } pages[] = {
 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "wallget", PAGE_WALLGET }, { "display", PAGE_DISPLAY },
 	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
-	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
+	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM }, { "storage", PAGE_STORAGE },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH },

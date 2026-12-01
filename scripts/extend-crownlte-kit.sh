@@ -49,7 +49,7 @@ PY
 mkdir -p "$KIT/usr/local/lib/crownlte/browser"
 install -m755 "$B/crown-browser/superscan.bin" "$KIT/usr/local/lib/crownlte/browser/"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-superscan" "$KIT/usr/local/bin/superscan"
-for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score crown-peripheral-load crown-nfc-load crown-spen; do
+for name in crown-audio crown-modem-prepare crown-modem-boot crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score crown-peripheral-load crown-nfc-load crown-spen crown-gpu-runtime; do
     install -m755 "$REPO/devices/samsung-crownlte/tools/$name" "$KIT/usr/local/sbin/$name"
 done
 # Optional normal-mode modules, prepared against the original Crown DT and
@@ -131,7 +131,7 @@ Restart=no
 WantedBy=multi-user.target
 UNIT
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-network-select" "$KIT/usr/local/sbin/crown-network-select"
-for name in crown-audio crown-network crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score; do
+for name in crown-audio crown-network crown-modem-check crown-sensorhub crown-sensord crown-haptic crown-led crown-score crown-gpu-runtime; do
     ln -sfn "/etc/systemd/system/$name.service" "$KIT/etc/systemd/system/multi-user.target.wants/$name.service"
 done
 # DrvFS source checkouts may report 0777. Configuration must not inherit that.

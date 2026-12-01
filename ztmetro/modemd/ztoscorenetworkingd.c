@@ -718,6 +718,8 @@ static bool call_answering;
  * "incoming" screen with the ringtone on top of the call (2026-10-30). The
  * modem's own report says when it is answered: call_connected. */
 static bool call_dialled, call_connected;
+/* A terminal CP event wins over late AT lists until a new call starts. */
+static bool call_released_by_cp;
 static int empty_lists;	/* AT+CLCC answered with no call, in a row */
 static long fake_until;
 /* Hang-up, as the person sees it, is at once: the call is over here and the
@@ -984,6 +986,7 @@ static void on_line(char *l)
 	} else if (release_since && !now.call[0] && !strncmp(l, "+CLCC:", 6)) {
 		call_seen = true;
 	} else if (!strcmp(l, "RING") || !strncmp(l, "+CRING", 6)) {
+		call_released_by_cp = false;
 		if (strcmp(now.call, "incoming"))
 			fprintf(stderr, "ztoscorenetworkingd: modem: %s\n", l);
 		if (strcmp(now.call, "incoming") && !(call_answering && now.call[0])) {
@@ -1000,6 +1003,8 @@ static void on_line(char *l)
 			*e = 0;
 			snprintf(now.call_number, sizeof(now.call_number), "%s", q + 1);
 		}
+	} else if (!fake_call && call_released_by_cp && !strncmp(l, "+CLCC:", 6)) {
+		/* This response may have been queued before the CP released it. */
 	} else if (!fake_call && !strncmp(l, "+CLCC:", 6)) {
 		/* id,dir,stat,mode,mpty,"number",type */
 		int id, dir, stat;
@@ -1873,6 +1878,10 @@ static void ipc_message(int main_cmd, int sub, int type, int mseq, const unsigne
 	if (main_cmd == 0x01 && sub == 0x01) {
 		/* the modem has (re)started: whatever was up is not any more */
 		fprintf(stderr, "ztoscorenetworkingd: the modem started\n");
+		release_since = stale_end_until = 0;
+		call_released_by_cp = false;
+		call_connected = false;
+		call_set("", "");
 		replies_modem_started();
 		rfs_logged = 0;		/* a start's requests are logged again */
 		probe_out = false;
@@ -1890,14 +1899,25 @@ static void ipc_message(int main_cmd, int sub, int type, int mseq, const unsigne
 	} else if (main_cmd == 0x02 && sub == 0x05 && type == 3 && len >= 4) {
 		/* A call's state, as seen on real calls: byte 3 is 1 setting up, 3
 		 * connected, 4 released. */
-		if (data[3] == 3) {
+		if (data[3] == 1) {
+			call_released_by_cp = false;
+		} else if (data[3] == 3 && !call_released_by_cp) {
 			call_connected = true;
 			if (call_dialled && now.call[0] && strcmp(now.call, "active")) {
 				fprintf(stderr, "ztoscorenetworkingd: the far end answered\n");
 				call_set("active", "");
 			}
-		} else if (data[3] == 4) {
-			release_done("ipc released");
+		} else if (data[3] == 4 && !fake_call) {
+			if (stale_end_until && ms() < stale_end_until && now.call[0] && !release_since) {
+				stale_end_until = 0;
+				fprintf(stderr, "ztoscorenetworkingd: ipc release belongs to the previous call\n");
+			} else {
+				release_done("ipc released");
+				call_released_by_cp = true;
+				call_seen = false;
+				call_connected = false;
+				call_set("", "");
+			}
 		}
 	} else if (main_cmd == 0x26 && sub == 0x01 && type == 1) {
 		/* OesDrkCpInfo: confirmed as stock does, if asked to */
@@ -2093,6 +2113,7 @@ static void command(char *l)
 				stale_end_until = ms() + RELEASE_GIVE_UP_MS;
 				release_since = 0;
 			}
+			call_released_by_cp = false;
 			call_set("dialing", number);
 			queue_at("ATD%s;", number);
 			call_poll_at = ms() + 1500;
@@ -2130,6 +2151,7 @@ static void command(char *l)
 		if (strchr("0123456789*#", l[5]) && l[5] && !strcmp(now.call, "active"))
 			queue_at("AT+VTS=%c", l[5]);
 	} else if (!strcmp(l, "answer")) {
+		call_released_by_cp = false;
 		call_answering = true;
 		queue_at("ATA");
 		if (!strcmp(now.call, "incoming"))

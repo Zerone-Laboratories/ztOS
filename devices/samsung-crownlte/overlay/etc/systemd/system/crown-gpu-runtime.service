@@ -1,0 +1,14 @@
+[Unit]
+Description=Crown Panfrost runtime suspend compatibility policy
+Before=greetd.service
+ConditionPathExists=/sys/bus/platform/devices/17500000.gpu/power/control
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/crown-gpu-runtime on
+ExecStop=/usr/local/sbin/crown-gpu-runtime auto
+RemainAfterExit=yes
+TimeoutStartSec=5
+
+[Install]
+WantedBy=multi-user.target

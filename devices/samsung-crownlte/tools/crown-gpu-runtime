@@ -1,0 +1,10 @@
+#!/bin/sh
+# Keep Crown #16 awake while short Panfrost autosuspend cycles are investigated.
+# Temporary compatibility policy, not a frequency/voltage or suspend fix.
+set -eu
+tr '\000' '\n' < /proc/device-tree/compatible | grep -qx samsung,crownlte
+device=/sys/bus/platform/devices/17500000.gpu
+case "$(readlink -f "$device/driver")" in */panfrost) ;; *) exit 1 ;; esac
+case "${1:-on}" in on|auto) mode=${1:-on} ;; *) exit 2 ;; esac
+printf '%s\n' "$mode" > "$device/power/control"
+printf 'Crown Panfrost runtime policy: %s (%s)\n' "$mode" "$(cat "$device/power/runtime_status")"

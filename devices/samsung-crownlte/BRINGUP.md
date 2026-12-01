@@ -1,5 +1,61 @@
 # Note9 functional bring-up
 
+## Storage and graphics compatibility follow-up: 2026-12-01
+
+This phone's UFS user LUN reports 127,943,049,216 bytes (127.94 decimal GB),
+so this is the 128 GB variant. The writable ztOS image filled completely
+while application installers and their caches used the original 4 GiB.
+It was expanded online to 32 GiB with preallocation, loop capacity refresh
+and ext4 online resize. The same boot remained running throughout. About
+27.6 GiB is now available inside ztOS, with about 37 GiB free in the shared
+USERDATA pool. No partition table, Android filesystem or user files were
+deleted or reformatted. `crown-grow-state.py` validates the board, unique
+backing file, complete loop mapping, mounted filesystem and host headroom;
+it supports growth only and leaves an enlarged image intact on failure.
+
+Settings now has a **storage** page with live capacity, used/available space,
+system reserve, low-space indication and separate Crown shared-pool and SD
+status. Reads do not traverse user directories or delete files. A native
+ARM64 build and offscreen page render passed, and the user confirmed the
+installed page and available capacity. The Settings binary and growth helper
+are in this phone's persistent kit; no phone reboot was needed.
+
+The newer Mesa 26.3.1 session showed allocation failures, GPU page faults
+and JOB_BUS_FAULT during heavier use. A coherent private Mesa 26.2.6 runtime
+from the existing fallback was selected for the graphical session, including
+its matching GBM backend and LLVM. Mixing the old libgbm with the new system
+GBM backend failed EGL startup; the coherent bundle passed an isolated GLES
+probe and 907 panel-sized offscreen shader/readback frames over 20 seconds.
+That test does not cover physical scanout. GPU faults recurred on another
+boot with Mesa 26.2.6, so a Mesa version change alone is insufficient.
+
+The live GPU was automatically suspending after 50 ms. A temporary runtime-on
+trial then produced no new kernel GPU faults, and the user confirmed the black
+frames stopped during their heavier-use test. `crown-gpu-runtime.service` now
+keeps Panfrost active as a reversible compatibility policy. This is a tested
+workaround, not a completed kernel PM repair; idle power may increase and
+longer validation is still required. Kernel #16 and the full 0.2.3-BETA-1.3
+base remain installed. Clock and voltage settings were not changed.
+
+The networking daemon now clears an ended call on the CP's terminal release
+event and ignores that call's late AT lists until a new setup/ring/dial.
+The previous-call guard protects a new call from a late release. An isolated
+native regression test wraps file access and shell commands and tests these
+transitions without contacting the modem. After installation the live daemon
+reported idle, SIM ready, home/4G and retained `data_on=1`; the compositor
+reported call-over/proximity-off. Full two-way call audio and a real call
+ending at either side remain acceptance tests.
+
+A microSD card is physically present, but this build exposes no MMC host or
+SD block device: the controller is absent from its DT. MMC/DW-Exynos, FAT and
+ext4 are built in; exFAT, NTFS and NTFS3 are disabled. The original Crown DT
+locates the controller at 0x11500000, card detection on GPA1-5, SD signals on
+GPF1 and vmmc on S2MPS18 LDO31 at 2.8 V. Stock SD clocks belong to FSYS1, not
+FSYS0. The stock controller's CLKSEL divider differs from the generic mainline
+Exynos timing layout, so a generic compatible string is insufficient evidence
+to enable it. Controller bring-up and existing-card read/mount validation are
+still outstanding; no card mount or formatting is claimed.
+
 ## NFC, SIM unlock and base update: 2026-12-01
 
 Upstream `93978f8d181a1962ffc88dcb60cfbe380d552871` (0.2.3-BETA-1.3)

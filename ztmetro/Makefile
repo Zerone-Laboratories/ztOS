@@ -87,7 +87,7 @@ keyring/zrn-keyring: keyring/zrn-keyring.c
 passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
 
-settings/ztsettings: settings/ztsettings.c core/sim-state.h settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
+settings/ztsettings: settings/ztsettings.c settings/storagepage.h core/sim-state.h settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
 	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) -lz
 
 devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
@@ -126,7 +126,11 @@ sensord/ztoscsf-sensord: sensord/ztoscsf-sensord.c
 modemd/ztoscorenetworkingd: modemd/ztoscorenetworkingd.c core/sim-state.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ modemd/ztoscorenetworkingd.c
 
-.PHONY: check-sim-pin
+.PHONY: check-sim-pin check-call-state
+check-call-state:
+	$(CC) -O2 -Wall -Wno-unused-parameter -o /tmp/ztos-call-state-test modemd/tests/call-state.c -Wl,--wrap=system -Wl,--wrap=fopen -Wl,--wrap=open
+	/tmp/ztos-call-state-test
+
 check-sim-pin:
 	$(CC) -std=c11 -Wall -Wextra -o /tmp/ztos-sim-pin-test modemd/tests/sim-pin.c
 	/tmp/ztos-sim-pin-test
