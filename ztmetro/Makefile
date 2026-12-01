@@ -126,7 +126,11 @@ sensord/ztoscsf-sensord: sensord/ztoscsf-sensord.c
 modemd/ztoscorenetworkingd: modemd/ztoscorenetworkingd.c core/sim-state.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ modemd/ztoscorenetworkingd.c
 
-.PHONY: check-sim-pin check-call-state
+.PHONY: check-sim-pin check-call-state check-sim-radio
+check-sim-radio:
+	$(CC) -O2 -Wall -Wno-unused-parameter -o /tmp/ztos-sim-radio-test modemd/tests/sim-radio-state.c -Wl,--wrap=system -Wl,--wrap=fopen -Wl,--wrap=open
+	/tmp/ztos-sim-radio-test
+
 check-call-state:
 	$(CC) -O2 -Wall -Wno-unused-parameter -o /tmp/ztos-call-state-test modemd/tests/call-state.c -Wl,--wrap=system -Wl,--wrap=fopen -Wl,--wrap=open
 	/tmp/ztos-call-state-test

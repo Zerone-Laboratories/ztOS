@@ -181,6 +181,8 @@ enum action {
 	ACT_APN_FIELD,		/* arg: which box */
 	ACT_APN_AUTH,
 	ACT_APN_SAVE,
+	ACT_APN_PROFILE,
+	ACT_SIM_PIN_SETTINGS,
 	ACT_ABOUT_REPO,
 	ACT_IB_MODE,		/* arg: 0 off, 1 shadow, 2 on */
 	ACT_IB_ENGINE,		/* arg: 0 the processor, 1 SCORE */
@@ -908,11 +910,20 @@ static void wifi_summary(char *out, size_t size) {
 #define APN_FILE "/etc/ztoscorenetworking/apn"
 
 static struct {
-	char sim[16], operator[48], registered[16], tech[8];
+	char sim[16], operator[48], registered[16], tech[8], call[12];
+	char apn[102], apn_network[8], apn_source[12], cs[16], ps[16], eps[16];
 	bool data, data_on, known;
 } cell;
-static char apn_field[3][102] = { "dialogbb", "", "" };	/* apn, user, password */
+static char apn_field[3][102]; /* empty APN means the SIM's automatic profile */
 static int apn_auth, apn_focus = -1;
+static int apn_profile = 1;
+/* Read the same bundled carrier database as the modem and SIM Toolkit. */
+#define MAX_APN_PROFILES 32
+static char apn_profile_labels[MAX_APN_PROFILES][128];
+static const char *APN_PROFILE_NAMES[MAX_APN_PROFILES] = { "Custom", "Automatic (SIM)" };
+static char APN_PROFILE_VALUES[MAX_APN_PROFILES][102];
+static int apn_profile_count = 2;
+#define N_APN_PROFILES apn_profile_count
 static char apn_note[96];
 
 static void cell_load(void) {
@@ -929,8 +940,15 @@ static void cell_load(void) {
 		v[strcspn(v, "\n")] = 0;
 		if (!strcmp(line, "sim")) snprintf(cell.sim, sizeof(cell.sim), "%s", v);
 		else if (!strcmp(line, "operator")) snprintf(cell.operator, sizeof(cell.operator), "%s", v);
+		else if (!strcmp(line, "call")) snprintf(cell.call, sizeof(cell.call), "%s", v);
 		else if (!strcmp(line, "registered")) snprintf(cell.registered, sizeof(cell.registered), "%s", v);
 		else if (!strcmp(line, "tech")) snprintf(cell.tech, sizeof(cell.tech), "%s", v);
+		else if (!strcmp(line, "apn")) snprintf(cell.apn, sizeof(cell.apn), "%s", v);
+		else if (!strcmp(line, "apn_network")) snprintf(cell.apn_network, sizeof(cell.apn_network), "%s", v);
+		else if (!strcmp(line, "apn_source")) snprintf(cell.apn_source, sizeof(cell.apn_source), "%s", v);
+		else if (!strcmp(line, "registered_cs")) snprintf(cell.cs, sizeof(cell.cs), "%s", v);
+		else if (!strcmp(line, "registered_ps")) snprintf(cell.ps, sizeof(cell.ps), "%s", v);
+		else if (!strcmp(line, "registered_eps")) snprintf(cell.eps, sizeof(cell.eps), "%s", v);
 		else if (!strcmp(line, "data")) cell.data = atoi(v) > 0;
 		else if (!strcmp(line, "data_on")) cell.data_on = atoi(v) > 0;
 	}
@@ -2385,8 +2403,32 @@ static double draw_wifi_join(cairo_t *cr) {
 	return y + 20;
 }
 
+static void apn_profiles_load(void) {
+    memset(APN_PROFILE_VALUES, 0, sizeof(APN_PROFILE_VALUES));
+    APN_PROFILE_NAMES[0] = "Custom";
+    APN_PROFILE_NAMES[1] = "Automatic (SIM)";
+    apn_profile_count = 2;
+    if (strlen(cell.apn_network) < 5) return;
+    FILE *f = fopen("/usr/share/ztoscorenetworking/apns", "r");
+    char line[256], code[8], value[102], extra;
+    while (f && fgets(line, sizeof(line), f) && apn_profile_count < MAX_APN_PROFILES) {
+        if (sscanf(line, "%7s %101s %c", code, value, &extra) != 2 ||
+            strspn(code, "0123456789") != strlen(code) || (strlen(code) != 5 && strlen(code) != 6) ||
+            strncmp(code, cell.apn_network, 3)) continue;
+        int i = apn_profile_count++;
+        snprintf(APN_PROFILE_VALUES[i], sizeof(APN_PROFILE_VALUES[i]), "%s", value);
+        snprintf(apn_profile_labels[i], sizeof(apn_profile_labels[i]), "%s (%s)", value, code);
+        APN_PROFILE_NAMES[i] = apn_profile_labels[i];
+    }
+    if (f) fclose(f);
+}
+
 static void apn_load(void) {
 	char line[200];
+	char network[8] = "";
+	memset(apn_field, 0, sizeof(apn_field)); apn_auth = 0; apn_profile = 1;
+	cell_load();
+	apn_profiles_load();
 	FILE *f = fopen(APN_FILE, "r");
 	while (f && fgets(line, sizeof(line), f)) {
 		char *eq = strchr(line, '=');
@@ -2397,20 +2439,38 @@ static void apn_load(void) {
 		else if (!strcmp(key, "user")) snprintf(apn_field[1], sizeof(apn_field[1]), "%s", val);
 		else if (!strcmp(key, "password")) snprintf(apn_field[2], sizeof(apn_field[2]), "%s", val);
 		else if (!strcmp(key, "auth")) apn_auth = !strcmp(val, "pap") ? 1 : !strcmp(val, "chap") ? 2 : 0;
+		else if (!strcmp(key, "network")) snprintf(network, sizeof(network), "%s", val);
+		else if (!strcmp(key, "profile")) apn_profile = atoi(val);
 	}
 	if (f) fclose(f);
+	if (network[0] && cell.apn_network[0] && strcmp(network, cell.apn_network)) memset(apn_field, 0, sizeof(apn_field));
+	if (!apn_field[0][0]) { memset(apn_field, 0, sizeof(apn_field)); apn_auth = 0; apn_profile = 1; }
+	else if (apn_profile < 2 || apn_profile >= N_APN_PROFILES || strcmp(apn_field[0], APN_PROFILE_VALUES[apn_profile])) apn_profile = 0;
 }
 
 /* ztoscorenetworkingd reads the file when it next connects, and is told to do that now. */
 static void apn_save(void) {
 	static const char *const auths[] = { "none", "pap", "chap" };
+	cell_load();
+	if (strcmp(cell.sim, "ready") || strcmp(cell.call, "idle")) {
+		snprintf(apn_note, sizeof(apn_note), "SIM must be ready and no call active");
+		return;
+	}
+	const char *allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-";
+	if (strspn(apn_field[0], allowed) != strlen(apn_field[0]) ||
+	    strlen(apn_field[1]) > 32 || strlen(apn_field[2]) > 32 ||
+	    strpbrk(apn_field[1], "\r\n") || strpbrk(apn_field[2], "\r\n") ||
+	    (apn_field[0][0] && strlen(cell.apn_network) < 5)) {
+		snprintf(apn_note, sizeof(apn_note), "invalid APN or SIM network not identified yet");
+		return;
+	}
 	FILE *f = fopen(APN_FILE, "w");
 	if (!f) {
 		snprintf(apn_note, sizeof(apn_note), "could not be saved (%s)", strerror(errno));
 		return;
 	}
 	fprintf(f, "# the mobile data access point (Settings > cellular + SIM)\napn = %s\nuser = %s\n"
-		"password = %s\nauth = %s\n", apn_field[0], apn_field[1], apn_field[2], auths[apn_auth]);
+		"password = %s\nauth = %s\nnetwork = %s\nprofile = %d\n", apn_field[0], apn_field[1], apn_field[2], auths[apn_auth], cell.apn_network, apn_profile);
 	fclose(f);
 	pipe_tell("/run/ztoscorenetworking.ctl", "apn\n");
 	pipe_tell("/run/zrn-modem.ctl", "apn\n");
@@ -2440,8 +2500,13 @@ static double draw_mobile(cairo_t *cr) {
 		!strcmp(cell.registered, "searching") ? "Searching" :
 		!strcmp(cell.registered, "denied") ? "Refused by the network" : "Not registered");
 
-	snprintf(value, sizeof(value), "%s%s", apn_field[0], apn_field[1][0] ? ", with a user name" : "");
+	if (cell.cs[0]) {
+		snprintf(value, sizeof(value), "%s / %s / %s", cell.cs, cell.ps, cell.eps);
+		y = zmc_field(cr, y, "Voice / packet / LTE", value);
+	}
+	snprintf(value, sizeof(value), "%s (%s)", cell.apn[0] ? cell.apn : "Automatic (SIM)", cell.apn_source[0] ? cell.apn_source : "not reported yet");
 	y = zmc_entry(cr, y, "access point", value, ACT_OPEN_PAGE, PAGE_APN);
+	if (access("/usr/local/bin/crown-sim", X_OK) == 0) y = zmc_entry(cr, y, "SIM Toolkit", "SIM, signal, PIN and APN management", ACT_SIM_PIN_SETTINGS, 0);
 	return y + 20;
 }
 
@@ -2451,6 +2516,10 @@ static double draw_apn(cairo_t *cr) {
 	static const char *const captions[] = { "APN", "User name", "Password" };
 	static const char *const auths[] = { "None", "PAP", "CHAP" };
 	double y = zmc_header(cr, "access point");
+	cell_load();
+	y = zmc_field(cr, y, "Active APN", cell.apn[0] ? cell.apn : "Not reported yet");
+	y = picker(cr, y, "Profile", APN_PROFILE_NAMES, N_APN_PROFILES, apn_profile, ACT_APN_PROFILE);
+	if (apn_profile == 1) y = zmc_field(cr, y, "Automatic", "Use the bundled carrier list; no fixed APN");
 	for (int i = 0; i < 3; i++) {
 		y = zmc_textbox(cr, y, captions[i], apn_field[i], apn_focus == i, ACT_APN_FIELD, i);
 	}
@@ -2601,6 +2670,7 @@ static void typed(const char *text) {
 	char *field = apn_field[apn_focus];
 	size_t len = strlen(field), max = apn_focus == 0 ? 100 : 32;
 	apn_note[0] = 0;
+	apn_profile = 0;
 	if (text[0] == '\b') {
 		if (len) field[len - 1] = 0;
 	} else if (text[0] == '\n') {
@@ -3373,7 +3443,7 @@ static bool is_picker(int action) {
 	case ACT_NETWORK_MODE: case ACT_COMP_ALGO_CYCLE: case ACT_PERF_PROFILE: case ACT_IB_MODE: case ACT_IB_ENGINE:
 	case ACT_RINGTONE: case ACT_VIBE_PATTERN:
 	case ACT_TICKLE_BATTERY: case ACT_TICKLE_CHARGING: case ACT_TICKLE_SAVER:
-	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_DATE_REGION: case ACT_DATE_LANG:
+	case ACT_DEV_MENU_SPEED: case ACT_APN_AUTH: case ACT_APN_PROFILE: case ACT_DATE_REGION: case ACT_DATE_LANG:
 		return true;
 	}
 	return action >= ACT_QUICK_SLOT && action <= ACT_QUICK_LAST;
@@ -3428,12 +3498,23 @@ static void activate(int action, int arg) {
 		break;
 	case ACT_APN_AUTH:
 		apn_auth = arg;
+		apn_profile = 0;
 		apn_note[0] = 0;
 		break;
 	case ACT_APN_SAVE:
 		apn_focus = -1;
 		zmc_keyboard(false);
 		apn_save();
+		break;
+	case ACT_APN_PROFILE:
+		if (arg >= 0 && arg < N_APN_PROFILES) {
+			apn_profile = arg; apn_focus = -1; zmc_keyboard(false);
+			if (arg) { memset(apn_field, 0, sizeof(apn_field)); snprintf(apn_field[0], sizeof(apn_field[0]), "%s", APN_PROFILE_VALUES[arg]); apn_auth = 0; }
+			snprintf(apn_note, sizeof(apn_note), "Review the fields, then save");
+		}
+		break;
+	case ACT_SIM_PIN_SETTINGS:
+		if (system("crown-sim --settings >/dev/null 2>&1 &") != 0) {}
 		break;
 	case ACT_ABOUT_REPO:
 		app.about_show_repo = !app.about_show_repo;
@@ -4339,6 +4420,7 @@ static int render_to_file(const char *name, const char *path) {
 				wifi_load();
 			}
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+			if (pages[i].page == PAGE_APN) apn_load();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
 			if (pages[i].page == PAGE_WALLGET) wg_render_prepare();
@@ -4371,6 +4453,7 @@ int main(int argc, char **argv) {
 		int page = page_named(argv[1]);
 		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
+		if (page == PAGE_APN) apn_load();
 		if (page == PAGE_WALLGET) wg_start();
 		return zmc_run(&settings, page);
 	}

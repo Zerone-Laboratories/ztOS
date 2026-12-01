@@ -1,7 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=SIM PIN
-Exec=/usr/local/bin/crown-sim
+Exec=/usr/local/bin/crown-sim --settings
+Hidden=true
 Icon=network-cellular
 Categories=Settings;
 Terminal=false

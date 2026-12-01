@@ -1,7 +1,7 @@
 [Unit]
-Description=SIM PIN unlock dialog
+Description=SIM Toolkit automatic SIM unlock
 
 [Service]
-ExecStart=/usr/local/bin/crown-sim
+ExecStart=/usr/local/lib/ztos/apps/com.zerone.simtoolkit --unlock
 Environment=WAYLAND_DISPLAY=wayland-0 XDG_SESSION_TYPE=wayland
 Restart=no

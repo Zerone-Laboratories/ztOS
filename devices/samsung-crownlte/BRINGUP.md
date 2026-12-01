@@ -1,5 +1,35 @@
 # Note9 functional bring-up
 
+## System SIM Toolkit and cellular state: 2026-12-01
+
+The SDK system app `com.zerone.simtoolkit` replaces the separate SIM PIN
+window. Its four pages expose SIM/operator state, CS/PS/EPS registration,
+reported cell and RSSI information, bounded local signal history, and explicit
+PIN/APN/network controls. The app list, native Settings and locked-SIM watcher
+launch the same single-instance app. The user confirmed the installed interface,
+touch, page navigation and PIN/APN menus on the Note9.
+
+The live daemon reports a ready SIM, home EPS/PS registration, 4G and the
+preserved mobile-data preference. Its read-only PIN-facility query succeeds.
+Cell information and RSSI are available through the ordinary-user API; no
+device identifiers are included in the public preview or signal history.
+SIM removal/locking clears the previous operator, registration and APN cache.
+APN profiles come from the installed carrier list; newly saved manual profiles
+are scoped to the current SIM network. Existing APN file contents were retained.
+
+All 15 app/API tests passed on the phone, including offscreen SDK construction,
+mocked PIN submission, request-result handling, APN file guards and history
+limits. Native PIN, radio-state and call-state regressions also passed. PIN
+operations clear their fields and are never automatically retried; a successful
+observed unlock closes the prompt. No real PIN was entered, changed, enabled
+or disabled in this installation, and physical acceptance of the new PIN-setting
+operations remains outstanding. Operator STK applets are not implemented.
+
+The app and native components were installed and included in the existing
+persistent kit. Only the networking daemon was restarted; the phone retained
+the same boot, the audio services remained active, and no Android partition or
+modem firmware was changed. A subsequent cold boot remains a separate test.
+
 ## Prevent saved call routing from returning at boot: 2026-12-01
 
 ALSA's saved `state.ZrnAbox` still contained `Voice Call = Earpiece` after

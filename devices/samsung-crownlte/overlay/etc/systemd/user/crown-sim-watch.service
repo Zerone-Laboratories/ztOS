@@ -1,5 +1,5 @@
 [Unit]
-Description=Open the SIM PIN dialog when the modem reports a locked SIM
+Description=Open SIM Toolkit when the modem reports a locked SIM
 
 [Service]
 ExecStart=/usr/local/bin/crown-sim --watch

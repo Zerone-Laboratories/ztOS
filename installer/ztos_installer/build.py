@@ -145,7 +145,7 @@ def fetch_tarball(arch: str = "aarch64"):
     tmp.replace(TARBALL)
 
 
-def build_apps(stage: Path, arch: str = "aarch64"):
+def build_apps(stage: Path, arch: str = "aarch64", target: str = ""):
     """Build the selected default system apps for the system's architecture."""
     out = stage / "apps"
     # A reused staging directory must not keep apps removed from the defaults.
@@ -154,7 +154,9 @@ def build_apps(stage: Path, arch: str = "aarch64"):
     out.mkdir(parents=True, exist_ok=True)
     sys.path.insert(0, str(SDK))
     from ztos_sdk import cli as sdk
-    projects = (OS / "apps" / "welcome", ROOT / "apps" / "music")
+    projects = [OS / "apps" / "welcome", ROOT / "apps" / "music"]
+    if target == 'crownlte':
+        projects.append(ROOT / 'apps' / 'sim-toolkit')
     for project in projects:
         p = sdk.find_project(str(project))
         python = "%d.%d" % sys.version_info[:2]
@@ -489,7 +491,7 @@ def run_stage(s: Settings, log: Path) -> None:
     """The system, built in the namespace; its steps shown as they go."""
     s.dir.mkdir(parents=True, exist_ok=True)
     stage_dir = s.dir / "stage"
-    build_apps(stage_dir, s.machine)
+    build_apps(stage_dir, s.machine, s.target)
     mke2fs = "/usr/bin/mke2fs" if Path("/usr/bin/mke2fs").exists() else "/usr/sbin/mke2fs"
     env = {
         "ROOTFS": str(s.dir / "root"), "SRC": str(ROOT), "STAGEDIR": str(stage_dir),

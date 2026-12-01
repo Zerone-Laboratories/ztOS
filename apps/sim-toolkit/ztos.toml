@@ -1,0 +1,13 @@
+[app]
+id = "com.zerone.simtoolkit"
+name = "SIM Toolkit"
+caps = "SIM TOOLKIT"
+version = "0.1.0"
+entry = "main.py"
+icon = "icon.svg"
+description = "SIM, cellular diagnostics, signal history and PIN management"
+requires = []
+performance = "normal"
+
+[build]
+dependencies = []

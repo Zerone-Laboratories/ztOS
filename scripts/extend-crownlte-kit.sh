@@ -35,6 +35,20 @@ install -m755 "$REPO/devices/samsung-crownlte/tools/crown-media.py" "$KIT/usr/lo
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-sensors.py" "$KIT/usr/local/bin/crown-sensors"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-nfc.py" "$KIT/usr/local/bin/crown-nfc"
 install -m755 "$REPO/devices/samsung-crownlte/tools/crown-sim.py" "$KIT/usr/local/bin/crown-sim"
+PYTHONPATH="$REPO/sdk" python3 - "$REPO" "$KIT" <<'PY'
+from pathlib import Path
+import shutil,sys
+from ztos_sdk import cli
+repo,kit=map(Path,sys.argv[1:])
+project=cli.Project(repo/'apps/sim-toolkit')
+binary=cli.build(project,'aarch64')
+destination=kit/'usr/local/lib/ztos/apps'/project.id
+destination.parent.mkdir(parents=True,exist_ok=True)
+shutil.copyfile(binary,destination);destination.chmod(0o755)
+icon=kit/'usr/local/share/icons/hicolor/scalable/apps'/f'{project.id}.svg'
+icon.parent.mkdir(parents=True,exist_ok=True)
+shutil.copyfile(project.root/project.icon,icon);icon.chmod(0o644)
+PY
 mkdir -p "$KIT/etc/systemd/user/default.target.wants"
 ln -sfn /etc/systemd/user/crown-sim-watch.service "$KIT/etc/systemd/user/default.target.wants/crown-sim-watch.service"
 # Preserve the installed ARM64 browser; the Crown launcher only changes its

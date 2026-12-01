@@ -1,5 +1,9 @@
 # ztOS
 
+**Galaxy Note9 (SM-N960F / crownlte):** the experimental port has its own
+[hardware status, SIM Toolkit, build and storage guide](devices/samsung-crownlte/README.md).
+Use the device-specific instructions and matched images for this phone.
+
 **BETA-1.3** — the ztOS GSI (0.2.3) with ztOSIAL, and the Galaxy S9 (SM-G960N / starlte) device layer.
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 

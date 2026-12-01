@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SIM Toolkit
+Comment=SIM, PIN, APN, cell information and signal history
+Exec=/usr/local/lib/ztos/apps/com.zerone.simtoolkit
+Icon=/usr/local/share/icons/hicolor/scalable/apps/com.zerone.simtoolkit.svg
+StartupWMClass=ztos.com.zerone.simtoolkit
+Categories=System;Settings;
+Terminal=false

@@ -88,6 +88,16 @@ static const char *reg_name(int reg)
 		reg == 3 ? "denied" : "none";
 }
 
+static int registration_status(void)
+{
+	if (now.eps_reg == 1 || now.eps_reg == 5) return now.eps_reg;
+	if (now.ps_reg == 1 || now.ps_reg == 5) return now.ps_reg;
+	if (now.cs_reg == 1 || now.cs_reg == 5) return now.cs_reg;
+	if (now.cs_reg == 2 || now.ps_reg == 2 || now.eps_reg == 2) return 2;
+	if (now.cs_reg == 3 || now.ps_reg == 3 || now.eps_reg == 3) return 3;
+	return 0;
+}
+
 /* The data icon: what packet service there is, by its technology. */
 static const char *tech(void)
 {
@@ -125,6 +135,13 @@ static void tell_shell(const char *line)
 
 static bool pin_pending;
 static char pin_result[24];
+static char pin_operation[16];
+static unsigned long pin_request;
+static int pin_enabled = -1;
+static char effective_apn[102], effective_network[8], effective_apn_source[12];
+static int signal_rssi = 99, signal_ber = 99;
+struct cell_info { char area[17], id[17]; long seen; };
+static struct cell_info cell_cs, cell_eps;
 static long ms(void);
 static double ipc_last_rx;	/* boot time (s) of the last frame from the CP on umts_ipc0 */
 
@@ -141,13 +158,19 @@ static void publish(void)
 	FILE *f = fopen(STATUS ".new", "w");
 	if (!f)
 		return;
-	int reg = now.eps_reg == 1 || now.eps_reg == 5 ? now.eps_reg :
-		now.cs_reg ? now.cs_reg : now.ps_reg;
+	int reg = registration_status();
 	int bars = now.bars;
 	if (bars <= 0 && (reg == 1 || reg == 5))
 		bars = 3;
 	fprintf(f, "call_result=%s\n", call_result);
 	fprintf(f, "pin_interface=1\npin_pending=%d\npin_result=%s\n", pin_pending, pin_result);
+	fprintf(f, "pin_settings=1\npin_enabled=%d\npin_operation=%s\n", pin_enabled, pin_operation);
+	fprintf(f, "pin_request=%lu\n", pin_request);
+	fprintf(f, "apn=%s\napn_network=%s\napn_source=%s\n", effective_apn, effective_network, effective_apn_source);
+	fprintf(f, "registered_cs=%s\nregistered_ps=%s\nregistered_eps=%s\n", reg_name(now.cs_reg), reg_name(now.ps_reg), reg_name(now.eps_reg));
+	fprintf(f, "daemon_pid=%ld\nsignal_rssi=%d\nsignal_ber=%d\n", (long)getpid(), signal_rssi, signal_ber);
+	const struct cell_info *cell = cell_eps.id[0] ? &cell_eps : &cell_cs;
+	fprintf(f, "cell_area=%s\ncell_id=%s\ncell_domain=%s\ncell_updated_ms=%ld\n", cell->area, cell->id, cell == &cell_eps ? "LTE" : "CS", cell->seen);
 	fprintf(f, "call=%s\ncall_number=%s\n", now.call[0] ? now.call : "idle", now.call_number);
 	fprintf(f, "sim=%s\noperator=%s\nbars=%d\nregistered=%s\ntech=%s\nairplane=%d\ndata=%d\ndata_on=%d\n"
 		"ip=%s\nwifi_bars=%d\ndata_held=%d\n",
@@ -214,7 +237,7 @@ static void next_at(void)
 		 * (EPERM) until the CP is online, after cbd has booted it: keep the
 		 * command at the head and try again in a second. Dropping it lost
 		 * the whole setup at every start, caller ID and SMS reports with it. */
-		if (errno == EPERM || errno == EAGAIN) {
+		if (!ztos_at_contains_pin(sent) && (errno == EPERM || errno == EAGAIN)) {
 			write_retry_at = ms() + 1000;
 			return;
 		}
@@ -249,7 +272,8 @@ static void parse_reg(const char *p, bool answer, int *reg, int *act)
 	int v[5], n = 0;
 	char copy[160];
 	snprintf(copy, sizeof(copy), "%s", p);
-	for (char *tok = strtok(copy, ","); tok && n < 5; tok = strtok(NULL, ",")) {
+	char *cursor = copy, *tok;
+	while ((tok = strsep(&cursor, ",")) && n < 5) {
 		while (*tok == ' ' || *tok == '"')
 			tok++;
 		int base = answer ? (n == 2 || n == 3 ? 16 : 10) : (n == 1 || n == 2 ? 16 : 10);
@@ -261,6 +285,29 @@ static void parse_reg(const char *p, bool answer, int *reg, int *act)
 		return;
 	*reg = v[first];
 	*act = n > first + 3 ? v[first + 3] : (*reg == 1 || *reg == 5) ? *act : -1;
+}
+
+static void parse_cell(const char *p, bool answer, struct cell_info *cell)
+{
+	char copy[160], *fields[5] = {0}, *cursor, *token;
+	struct cell_info next = {0};
+	snprintf(copy, sizeof(copy), "%s", p); cursor = copy;
+	int n = 0, index = answer ? 2 : 1;
+	while (n < 5 && (token = strsep(&cursor, ","))) fields[n++] = token;
+	if (n > index + 1) {
+		char *values[2] = {next.area, next.id};
+		for (int i = 0; i < 2; i++) {
+			const char *v = fields[index + i] + strspn(fields[index + i], " \t\"");
+			size_t len = strspn(v, "0123456789abcdefABCDEF");
+			if (len && len <= 16 && (v[len] == '\"' || v[len] == 0 || v[len] == ' ')) {
+				memcpy(values[i], v, len); values[i][len] = 0;
+			}
+		}
+	}
+	/* A repeated cell report refreshes its age even when the identity is unchanged. */
+	if (next.id[0] || cell->id[0]) written_once = false;
+	next.seen = next.id[0] ? ms() : 0;
+	*cell = next;
 }
 
 static int csq_bars(int rssi)
@@ -285,6 +332,8 @@ static char raw_at[96];		/* the last "at" from the control pipe: its answer is l
 static bool net_set;		/* the network settings sent since the modem started (net_configure) */
 static char sim_mccmnc[8];		/* from AT+CIMI: the SIM's network, "41308" */
 static void net_configure(void);
+static void net_reset_for_sim(void);
+static bool select_after_profile;
 static long next_poll;
 static bool screen_off;		/* asked less often then: every wake-up costs battery */
 static int silent_polls;	/* polls in a row with the modem not answering (ERROR, or no answer) */
@@ -869,7 +918,8 @@ static void on_line(char *l)
 			pin_pending = false;
 			written_once = false;
 			snprintf(pin_result, sizeof(pin_result), "%s", !strcmp(l, "OK") ? "accepted" : "rejected");
-			if (!strcmp(l, "OK")) queue_at("AT+CPIN?");
+			queue_at("AT+CPIN?"); /* Also learn if a failed attempt now requires PUK. */
+			if (!strcmp(l, "OK")) queue_at(ZTOS_SIM_LOCK_QUERY);
 		}
 		/* a modem that is up says OK, or refuses with a CME/CMS code; a dead
 		 * one says a bare ERROR, or nothing */
@@ -902,20 +952,27 @@ static void on_line(char *l)
 		if (pin_command) explicit_bzero(sent, sizeof(sent));
 		return;
 	}
-	if (!strncmp(l, "+CPIN:", 6)) {
+	if (!strncmp(l, "+CLCK:", 6) && !strcmp(sent, ZTOS_SIM_LOCK_QUERY)) {
+		int enabled;
+		if (sscanf(l + 6, "%d", &enabled) == 1 && (enabled == 0 || enabled == 1)) { pin_enabled = enabled; written_once = false; }
+	} else if (!strncmp(l, "+CPIN:", 6)) {
 		const char *s = l + 6 + strspn(l + 6, " ");
 		bool unlocked = (!strcmp(now.sim, "pin") || !strcmp(now.sim, "puk")) && !strcmp(s, "READY");
+		if (unlocked) { net_reset_for_sim(); select_after_profile = true; }
 		snprintf(now.sim, sizeof(now.sim), "%s", ztos_sim_from_cpin(s));
 		if (!strcmp(s, "READY") && !net_set)
 			queue_at("AT+CIMI");	/* the SIM's network, for net_configure */
-		if (strcmp(s, "READY")) { net_set = false; sim_mccmnc[0] = 0; }
-		if (unlocked && !now.call[0] && !now.data && !now.airplane) queue_at("AT+COPS=0");
+		if (strcmp(s, "READY")) { net_reset_for_sim(); sim_mccmnc[0] = 0; }
 	} else if (!strncmp(sent, "AT+CIMI", 7) && strlen(l) >= 6 && strspn(l, "0123456789") == strlen(l)) {
 		snprintf(sim_mccmnc, sizeof(sim_mccmnc), "%.6s", l);	/* MCC, and an MNC of 2 or 3 */
 		if (!net_set)
 			net_configure();
 	} else if (!strncmp(l, "+CSQ:", 5)) {
 		int rssi = atoi(l + 5);
+		int ber = 99;
+		sscanf(l + 5, "%d,%d", &rssi, &ber);
+		if (rssi != signal_rssi || ber != signal_ber) written_once = false;
+		signal_rssi = rssi; signal_ber = ber;
 		if (rssi >= 0 && rssi != 99) {
 			now.bars = csq_bars(rssi);
 		} else if (now.bars <= 0 && (now.eps_reg == 1 || now.eps_reg == 5 || now.cs_reg == 1 || now.cs_reg == 5)) {
@@ -946,10 +1003,12 @@ static void on_line(char *l)
 		}
 	} else if (!strncmp(l, "+CREG:", 6)) {
 		parse_reg(l + 6, !strncmp(sent, "AT+CREG?", 8), &now.cs_reg, &now.cs_act);
+		parse_cell(l + 6, !strncmp(sent, "AT+CREG?", 8), &cell_cs);
 	} else if (!strncmp(l, "+CGREG:", 7)) {
 		parse_reg(l + 7, !strncmp(sent, "AT+CGREG?", 9), &now.ps_reg, &now.ps_act);
 	} else if (!strncmp(l, "+CEREG:", 7)) {
 		parse_reg(l + 7, !strncmp(sent, "AT+CEREG?", 9), &now.eps_reg, &now.eps_act);
+		parse_cell(l + 7, !strncmp(sent, "AT+CEREG?", 9), &cell_eps);
 	} else if (!strncmp(l, "+CFUN:", 6)) {
 		/* 4 (and 0) are the radio off; after a start this modem answers
 		 * with other values while it is registered and working */
@@ -1333,7 +1392,8 @@ static bool ipc_send_ack(int main_cmd, int sub, int type, int aseq, const unsign
  * them. Without the file, the SIM's network's own from APNS_FILE (Android's
  * carrier list, by the MCC and MNC at the start of the IMSI). */
 #define APNS_FILE	"/usr/share/ztoscorenetworking/apns"
-static struct { char apn[102], user[33], password[33]; int auth; } apn_cfg;
+struct apn_settings { char apn[102], user[33], password[33]; int auth; };
+static struct apn_settings apn_cfg;
 
 /* APNS_FILE's APN for the SIM's network: its MNC may be two digits or three */
 static void apn_for_network(char *apn, size_t size)
@@ -1349,6 +1409,7 @@ static void apn_for_network(char *apn, size_t size)
 				char *a = line + n + 1;
 				a[strcspn(a, "\r\n")] = 0;
 				snprintf(apn, size, "%s", a);
+				snprintf(effective_network, sizeof(effective_network), "%s", code);
 				break;
 			}
 		}
@@ -1360,7 +1421,10 @@ static void apn_for_network(char *apn, size_t size)
 static void apn_load(void)
 {
 	char line[200];
+	char network[8] = "";
+	struct apn_settings manual = {0};
 	memset(&apn_cfg, 0, sizeof(apn_cfg));
+	effective_network[0] = 0;
 	apn_for_network(apn_cfg.apn, sizeof(apn_cfg.apn));
 	FILE *f = fopen(APN_FILE, "r");
 	while (f && fgets(line, sizeof(line), f)) {
@@ -1374,16 +1438,27 @@ static void apn_load(void)
 		for (char *e = value + strlen(value); e > value && (e[-1] == ' ' || e[-1] == '\t'); e--)
 			e[-1] = 0;
 		if (!strcmp(key, "apn") && value[0])
-			snprintf(apn_cfg.apn, sizeof(apn_cfg.apn), "%s", value);
+			snprintf(manual.apn, sizeof(manual.apn), "%s", value);
 		else if (!strcmp(key, "user"))
-			snprintf(apn_cfg.user, sizeof(apn_cfg.user), "%s", value);
+			snprintf(manual.user, sizeof(manual.user), "%s", value);
 		else if (!strcmp(key, "password"))
-			snprintf(apn_cfg.password, sizeof(apn_cfg.password), "%s", value);
+			snprintf(manual.password, sizeof(manual.password), "%s", value);
 		else if (!strcmp(key, "auth"))
-			apn_cfg.auth = !strcmp(value, "pap") ? 1 : !strcmp(value, "chap") ? 2 : 0;
+			manual.auth = !strcmp(value, "pap") ? 1 : !strcmp(value, "chap") ? 2 : 0;
+		else if (!strcmp(key, "network"))
+			snprintf(network, sizeof(network), "%s", value);
 	}
 	if (f)
 		fclose(f);
+	bool use_manual = manual.apn[0] && (!network[0] ||
+		((strlen(network) == 5 || strlen(network) == 6) && strspn(network, "0123456789") == strlen(network) &&
+		 !strncmp(sim_mccmnc, network, strlen(network))));
+	if (use_manual) apn_cfg = manual;
+	const char *source = use_manual ? "manual" : "automatic";
+	if (strcmp(effective_apn, apn_cfg.apn) || strcmp(effective_apn_source, source)) written_once = false;
+	snprintf(effective_apn, sizeof(effective_apn), "%s", apn_cfg.apn);
+	snprintf(effective_apn_source, sizeof(effective_apn_source), "%s", source);
+	explicit_bzero(&manual, sizeof(manual));
 }
 
 /* The network as libsec-ril sets it for the SIM in, at every modem start. The
@@ -1405,6 +1480,22 @@ static void apn_load(void)
 static long net_set_at;
 static bool net_retried;
 
+static void net_reset_for_sim(void)
+{
+	net_set = net_retried = false;
+	net_set_at = 0;
+	sim_mccmnc[0] = 0;
+	effective_apn[0] = effective_network[0] = effective_apn_source[0] = 0;
+	now.cs_reg = now.ps_reg = now.eps_reg = 0;
+	now.cs_act = now.ps_act = now.eps_act = -1;
+	now.bars = -1; now.operator[0] = 0;
+	pin_enabled = -1;
+	select_after_profile = false;
+	memset(&cell_cs, 0, sizeof(cell_cs)); memset(&cell_eps, 0, sizeof(cell_eps));
+	signal_rssi = signal_ber = 99;
+	written_once = false;
+}
+
 static void net_configure(void)
 {
 	apn_load();
@@ -1421,7 +1512,10 @@ static void net_configure(void)
 	ipc_send(0x08, 0x0a, 3, &networks, 1);
 	ipc_send(0x08, 0x08, 3, &domain, 1);
 	net_set = true;
+	net_retried = false;
 	net_set_at = ms();
+	if (select_after_profile && !now.call[0] && !now.data && !now.airplane) queue_at("AT+COPS=0");
+	select_after_profile = false;
 }
 
 static long data_asked_at;	/* a define is out, its answer not yet back */
@@ -2034,7 +2128,7 @@ static void ipc_readable(void)
 
 static void command(char *l)
 {
-	if (strncmp(l, "sms ", 4) && strncmp(l, "smse ", 5) && strncmp(l, "pin ", 4) &&
+	if (strncmp(l, "sms ", 4) && strncmp(l, "smse ", 5) && strncmp(l, "pin ", 4) && strncmp(l, "pin-", 4) &&
 	    !(!strncmp(l, "at ", 3) && ztos_at_contains_pin(l + 3)))
 		fprintf(stderr, "ztoscorenetworkingd: asked: %.40s\n", l);
 	if (!strcmp(l, "screen off") || !strcmp(l, "screen on")) {
@@ -2165,10 +2259,36 @@ static void command(char *l)
 		now.data = false;
 		now.ip[0] = 0;
 		data_tried_at = ms() - 22000;	/* in a few seconds, once it is down */
+		if (!strcmp(now.sim, "ready") && !now.call[0] && !now.airplane) net_configure();
+	} else if (!strcmp(l, "register")) {
+		if (!strcmp(now.sim, "ready") && !now.call[0] && !now.data && !now.airplane) {
+			net_configure(); queue_at("AT+COPS=0");
+		}
+	} else if (!strcmp(l, "pin-settings")) {
+		if (!strcmp(now.sim, "ready") && !pin_pending) queue_at(ZTOS_SIM_LOCK_QUERY);
+	} else if (!strncmp(l, "pin-lock ", 9) || !strncmp(l, "pin-change ", 11)) {
+		bool lock = !strncmp(l, "pin-lock ", 9);
+		char action[8], old[10], newpin[10], extra;
+		int fields = lock ? sscanf(l + 9, "%7s %9s %c", action, old, &extra) :
+			sscanf(l + 11, "%9s %9s %c", old, newpin, &extra);
+		bool valid = fields == 2 && ztos_sim_pin_valid(old) &&
+			(lock ? (!strcmp(action, "on") || !strcmp(action, "off")) : ztos_sim_pin_valid(newpin));
+		if (valid && !strcmp(now.sim, "ready") && !pin_pending && q_len < MAX_QUEUE) {
+			pin_request++;
+			pin_pending = true; written_once = false;
+			snprintf(pin_result, sizeof(pin_result), "pending");
+			snprintf(pin_operation, sizeof(pin_operation), "%s", lock ? (!strcmp(action, "on") ? "enable" : "disable") : "change");
+			if (lock) queue_at("AT+CLCK=\"SC\",%d,\"%s\"", !strcmp(action, "on"), old);
+			else queue_at("AT+CPWD=\"SC\",\"%s\",\"%s\"", old, newpin);
+		}
+		explicit_bzero(old, sizeof(old)); explicit_bzero(newpin, sizeof(newpin));
+		explicit_bzero(l, strlen(l));
 	} else if (!strncmp(l, "pin ", 4)) {
 		/* One explicit request only. Never guess/retry a rejected PIN. */
 		if (!strcmp(now.sim, "pin") && !pin_pending && ztos_sim_pin_valid(l + 4) && q_len < MAX_QUEUE) {
+			pin_request++;
 			pin_pending = true; snprintf(pin_result, sizeof(pin_result), "pending");
+			snprintf(pin_operation, sizeof(pin_operation), "unlock");
 			written_once = false;
 			queue_at("AT+CPIN=\"%s\"", l + 4);
 		}
@@ -2489,9 +2609,10 @@ int main(int argc, char **argv)
 	sms_seen_prune();
 	/* the access point is the user's to set (Settings writes the file) */
 	mkdir("/etc/ztoscorenetworking", 0755);
-	int apn_fd = open(APN_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+	int apn_fd = open(APN_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0660);
 	if (apn_fd >= 0) {
-		fchmod(apn_fd, 0666);
+		if (control_group) fchown(apn_fd, 0, control_group->gr_gid);
+		fchmod(apn_fd, 0660);
 		close(apn_fd);
 	}
 	if (access(DATA_MARK, F_OK) == 0 && access(STATUS, F_OK) != 0) {
