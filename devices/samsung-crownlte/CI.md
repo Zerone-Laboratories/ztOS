@@ -37,11 +37,14 @@ Do not install an S9 BOOT image or treat a green CI result as hardware acceptanc
 
 The reusable `build-note9-boot.yml` workflow builds the kernel, uniLoader and
 `crownlte-ci.img` in a **private caller repository**. It refuses to run in a
-public repository. The public workflow's final job updates only `source-ref.json`
-in that repository, after the system image and regressions succeed. A dedicated
+public repository. The public workflow's final job updates `source-ref.json`
+and the reusable workflow's pinned source commit in that repository, after
+the system image and regressions succeed. A dedicated
 write deploy key, stored as `CROWN_BOOT_REQUEST_KEY`, is restricted to that one
 private repository; `CROWN_BOOT_INPUTS_REPOSITORY` identifies it. The public job
-uses sparse checkout and never downloads the private firmware archive.
+uses sparse checkout for those two text files and never downloads the private
+firmware archive. Kernel, initramfs, verifier and pinned driver-source changes
+also trigger the Note9 workflow.
 
 The input archive contains exactly the recovery packaging reference, the Crown
 board DTB and four verified Wi-Fi/Bluetooth firmware files. Its preparation

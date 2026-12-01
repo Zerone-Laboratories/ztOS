@@ -5,9 +5,17 @@ on:
     branches: [main, 'codex/note9-*']
     paths:
       - '.github/workflows/build-note9.yml'
+      - '.github/workflows/build-note9-boot.yml'
       - 'scripts/ci/**'
+      - 'scripts/build-boot.sh'
+      - 'scripts/verify-crownlte.py'
+      - 'scripts/verify-crownlte-firmware.py'
       - 'scripts/build-crownlte-root.py'
       - 'scripts/prepare-crownlte-image.sh'
+      - 'kernel/**'
+      - 'initramfs/**'
+      - '.gitmodules'
+      - 'third_party/s9plus'
       - 'devices/samsung-crownlte/**'
       - 'installer/**'
       - 'ztmetro/**'
@@ -22,8 +30,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/build-note9.yml'
+      - '.github/workflows/build-note9-boot.yml'
       - 'scripts/ci/**'
+      - 'scripts/build-boot.sh'
       - 'scripts/*crownlte*'
+      - 'kernel/**'
+      - 'initramfs/**'
+      - '.gitmodules'
+      - 'third_party/s9plus'
       - 'devices/samsung-crownlte/**'
       - 'installer/**'
       - 'ztmetro/**'
@@ -147,12 +161,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Checkout only the private source pointer
+      - name: Checkout the private source pointer and workflow
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ vars.CROWN_BOOT_INPUTS_REPOSITORY }}
           ssh-key: ${{ secrets.CROWN_BOOT_REQUEST_KEY }}
-          sparse-checkout: /source-ref.json
+          sparse-checkout: |
+            /source-ref.json
+            /.github/workflows/build.yml
           sparse-checkout-cone-mode: false
           persist-credentials: true
       - name: Request the verified public source commit
@@ -165,14 +181,20 @@ jobs:
           from pathlib import Path
           sha=os.environ['SOURCE_SHA']
           assert re.fullmatch('[0-9a-f]{40}',sha)
+          assert os.environ['SOURCE_REPOSITORY']=='smp971/ztOS'
           Path('source-ref.json').write_text(json.dumps({'repository':os.environ['SOURCE_REPOSITORY'],'sha':sha},indent=2)+'\n')
+          workflow=Path('.github/workflows/build.yml')
+          text,count=re.subn(r'uses: smp971/ztOS/\.github/workflows/build-note9-boot\.yml@[0-9a-f]{40}',
+              'uses: smp971/ztOS/.github/workflows/build-note9-boot.yml@'+sha,workflow.read_text())
+          assert count==1,'Unexpected private reusable-workflow reference'
+          workflow.write_text(text)
           PY
-          if git diff --quiet -- source-ref.json; then
+          if git diff --quiet -- source-ref.json .github/workflows/build.yml; then
             echo 'Private BOOT build already has this source commit'
             exit 0
           fi
           git config user.name 'Crown build request'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add source-ref.json
+          git add source-ref.json .github/workflows/build.yml
           git commit -m "Build Crown BOOT for $SOURCE_SHA"
           git push origin HEAD:main
