@@ -18,6 +18,7 @@
 #                                phone's own firmware from firmware/
 #     --pm-debug                 suspend stage tests and device PM diagnostics
 #     --lockup                   soft/hard lockup detectors that panic (backtrace in ramoops)
+#     --waydroid                 Crown radios kernel: built-in Binder and container networking
 #     --cmdline "..."            extra kernel command line (zboot.rescue=1 ...)
 #
 # Output: out/<name>.img (+ .config, .dts, .sha256). Runs unprivileged; the
@@ -40,7 +41,7 @@ CROWN_PERSISTENT=
 CROWN_STATE=
 DTS_FLAGS=()
 EXTRA=
-UFS=1 ACPM= CPUFREQ= GPU= DECON= WLAN= PMDEBUG= LOCKUP=
+UFS=1 ACPM= CPUFREQ= GPU= DECON= WLAN= PMDEBUG= LOCKUP= WAYDROID=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--device) DEVICE=$2; shift ;;
@@ -56,6 +57,7 @@ while [ $# -gt 0 ]; do
 	--wlan) DTS_FLAGS+=(--wlan); WLAN=1 ;;
 	--pm-debug) PMDEBUG=1 ;;
 	--lockup) LOCKUP=1 ;;
+	--waydroid) WAYDROID=1 ;;
 	--acpm) ACPM=1 ;;
 	--cpufreq) CPUFREQ=1; ACPM=1 ;;
 	--cmdline) EXTRA=$2; shift ;;
@@ -64,6 +66,9 @@ while [ $# -gt 0 ]; do
 	shift
 done
 case "$DEVICE" in starlte|crownlte) ;; *) echo "unsupported device: $DEVICE" >&2; exit 2 ;; esac
+if [ -n "$WAYDROID" ] && [ "$DEVICE:$CROWN_STAGE" != crownlte:radios ]; then
+	echo '--waydroid requires the Crown radios stage' >&2; exit 2
+fi
 if [ -n "$CROWN_PERSISTENT" ]; then
 	case "$DEVICE:$CROWN_STAGE" in crownlte:system|crownlte:gpu|crownlte:radios) ;; *) echo '--crown-persistent requires a Crown userspace stage' >&2; exit 2 ;; esac
 fi
@@ -352,7 +357,13 @@ fi
 # opens /dev/watchdog, so a wedged kernel resets into the fallback target.
 CMDLINE="console=tty0 console=ramoops-1 loglevel=7 panic=5 keep_bootcon maxcpus=8 s9p_vendor_m3_defaults s3c2410_wdt.tmr_atboot=1 s3c2410_wdt.tmr_margin=60${EXTRA:+ $EXTRA}"
 cfg --set-str CMDLINE "$CMDLINE"
+if [ -n "$WAYDROID" ]; then
+	./scripts/kconfig/merge_config.sh -m -O out out/.config "$ROOT/kernel/crownlte-waydroid.config"
+fi
 make -s O=out olddefconfig
+if [ -n "$WAYDROID" ]; then
+	python3 "$ROOT/scripts/verify-crownlte-waydroid.py" out/.config
+fi
 grep -E '^CONFIG_(CMDLINE|SCSI_UFS_EXYNOS9810|USB_CONFIGFS_NCM|S3C2410_WATCHDOG|PSTORE_RAM|DRM_EXYNOS_BOOTFB|PHY_EXYNOS5_USBDRD|USB_DWC3_GADGET|USB_DWC3_MODE)' out/.config ||
 	true
 grep -E '^(# )?CONFIG_(S9P_ACPM|ARM_S9P_CPUFREQ|DRM_PANFROST|DRM_S9P_DECON|CPU_FREQ)[ =]' out/.config || true

@@ -26,7 +26,12 @@ export ZTOS_BOOT_REFERENCE="$B/private/reference.img"
 export ZTOS_CROWN_FIRMWARE="$B/private/firmware"
 export BUILD_IMG=
 bash "$REPO/scripts/build-boot.sh" crownlte-ci --device crownlte --fallback recovery \
-    --crown-stage radios --touch --gpu --power --wlan --crown-persistent --crown-state
+    --crown-stage radios --touch --gpu --power --wlan --crown-persistent --crown-state --waydroid
+python3 "$REPO/scripts/verify-crownlte-waydroid.py" "$REPO/out/crownlte-ci.config"
+# Generated configuration and exported symbols let the device's private drivers
+# be rebuilt against this exact kernel without distributing a whole build tree.
+tar -czf "$REPO/out/crownlte-ci-kbuild.tar.gz" -C "$B/linux-7.1/out" \
+    .config Module.symvers include/config include/generated arch/arm64/include/generated
 python3 "$REPO/scripts/verify-crownlte.py" \
     --stock-dtb "$B/private/stock.dtb" --reference "$B/private/reference.img" \
     --dtb "$REPO/out/crownlte-ci.dtb" --image "$REPO/out/crownlte-ci.img" \
@@ -37,7 +42,7 @@ from pathlib import Path
 repo=Path(sys.argv[1])
 info={'device':'crownlte','model':'SM-N960F','source_commit':os.environ.get('CROWN_SOURCE_REF'),
       'kernel_commit':sys.argv[2],'stage':'radios','persistent':True,'writable_state':True,
-      'fallback':'recovery','hardware_tested':False,'matched_peripheral_kit_included':False,
+      'fallback':'recovery','waydroid_kernel_support':True,'hardware_tested':False,'matched_peripheral_kit_included':False,
       'note':'Experimental BOOT; rebuilt matching peripheral modules and physical acceptance are required.'}
 (repo/'out/crownlte-ci.build-info.json').write_text(json.dumps(info,indent=2)+'\n')
 PY

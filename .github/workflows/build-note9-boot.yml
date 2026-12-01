@@ -61,6 +61,7 @@ jobs:
             source/out/crownlte-ci.cmdline
             source/out/crownlte-ci.verification.json
             source/out/crownlte-ci.build-info.json
+            source/out/crownlte-ci-kbuild.tar.gz
           retention-days: 7
           if-no-files-found: error
       - name: Upload private build logs
