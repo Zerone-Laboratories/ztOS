@@ -139,3 +139,40 @@ jobs:
           path: note9-logs/*.log
           retention-days: 7
           if-no-files-found: warn
+
+  request-boot:
+    name: Request private Note9 BOOT build
+    needs: [checks, rootfs]
+    if: github.event_name != 'pull_request' && vars.CROWN_BOOT_INPUTS_REPOSITORY != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout only the private source pointer
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ vars.CROWN_BOOT_INPUTS_REPOSITORY }}
+          ssh-key: ${{ secrets.CROWN_BOOT_REQUEST_KEY }}
+          sparse-checkout: /source-ref.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: true
+      - name: Request the verified public source commit
+        env:
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import json,os,re
+          from pathlib import Path
+          sha=os.environ['SOURCE_SHA']
+          assert re.fullmatch('[0-9a-f]{40}',sha)
+          Path('source-ref.json').write_text(json.dumps({'repository':os.environ['SOURCE_REPOSITORY'],'sha':sha},indent=2)+'\n')
+          PY
+          if git diff --quiet -- source-ref.json; then
+            echo 'Private BOOT build already has this source commit'
+            exit 0
+          fi
+          git config user.name 'Crown build request'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add source-ref.json
+          git commit -m "Build Crown BOOT for $SOURCE_SHA"
+          git push origin HEAD:main

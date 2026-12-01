@@ -1,0 +1,75 @@
+name: Build Note9 BOOT (private inputs)
+
+on:
+  workflow_call:
+    inputs:
+      source_ref:
+        description: Exact public Crown source commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  boot:
+    name: Crown kernel, uniLoader and BOOT
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Require private build and artifact storage
+        env:
+          PRIVATE_REPOSITORY: ${{ github.event.repository.private }}
+          SOURCE_REF: ${{ inputs.source_ref }}
+        run: |
+          test "$PRIVATE_REPOSITORY" = true || { echo 'BOOT inputs and artifacts require a private caller repository'; exit 1; }
+          [[ "$SOURCE_REF" =~ ^[0-9a-f]{40}$ ]] || { echo 'An exact source commit is required'; exit 1; }
+      - name: Checkout public build sources
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: smp971/ztOS
+          ref: ${{ inputs.source_ref }}
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - name: Checkout private build inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: private-inputs
+          persist-credentials: false
+      - name: Install native kernel dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev \
+            busybox-static device-tree-compiler git python3 xz-utils
+      - name: Build and verify Note9 BOOT
+        env:
+          CROWN_BOOT_ARCHIVE: ${{ github.workspace }}/private-inputs/crownlte-boot-inputs.tar.gz
+          CROWN_BOOT_BUILD: ${{ github.workspace }}/source/build/crownlte-boot-ci
+          CROWN_SOURCE_REF: ${{ inputs.source_ref }}
+        run: bash source/scripts/ci/build-crownlte-boot.sh
+      - name: Upload BOOT and verification (private repository only)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ztos-crownlte-boot-${{ inputs.source_ref }}
+          path: |
+            source/out/crownlte-ci.img
+            source/out/crownlte-ci.img.sha256
+            source/out/crownlte-ci.config
+            source/out/crownlte-ci.dtb
+            source/out/crownlte-ci.cmdline
+            source/out/crownlte-ci.verification.json
+            source/out/crownlte-ci.build-info.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload private build logs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: crownlte-boot-logs-${{ inputs.source_ref }}
+          path: |
+            source/build/crownlte-boot-ci/kernel-build.log
+            source/build/crownlte-boot-ci/uniloader-build.log
+          retention-days: 7
+          if-no-files-found: warn

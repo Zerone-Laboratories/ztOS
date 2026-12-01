@@ -33,6 +33,31 @@ The private Mesa compatibility bundle also remains separate; a new rootfs must
 receive the validated graphics policy before being accepted on the test phone.
 Do not install an S9 BOOT image or treat a green CI result as hardware acceptance.
 
-A complete kernel/BOOT and peripheral-kit build needs a separate private-input
-pipeline for the verified board reference and vendor files. Those inputs must
-not be taken from `device-backups/` or uploaded to public CI artifacts.
+## Private BOOT build
+
+The reusable `build-note9-boot.yml` workflow builds the kernel, uniLoader and
+`crownlte-ci.img` in a **private caller repository**. It refuses to run in a
+public repository. The public workflow's final job updates only `source-ref.json`
+in that repository, after the system image and regressions succeed. A dedicated
+write deploy key, stored as `CROWN_BOOT_REQUEST_KEY`, is restricted to that one
+private repository; `CROWN_BOOT_INPUTS_REPOSITORY` identifies it. The public job
+uses sparse checkout and never downloads the private firmware archive.
+
+The input archive contains exactly the recovery packaging reference, the Crown
+board DTB and four verified Wi-Fi/Bluetooth firmware files. Its preparation
+helper takes explicit paths, checks the Crown board and firmware hashes, and
+does not search or copy an entire backup. Extraction accepts only the listed
+regular files, bounded sizes and matching checksums. No EFS, calibration,
+accounts or writable state are part of the archive.
+
+The private builder pins Linux v7.1 by commit and the S9+ driver source through
+the public repository's submodule. BusyBox comes from the signed native Ubuntu
+package and is checked for static ARM64 linkage. The existing Crown builder
+uses radios/persistent-state mode with recovery fallback, then runs
+`verify-crownlte.py` against the private references. BOOT, its config, DTB,
+command line, verification report and build metadata remain private artifacts.
+
+The resulting BOOT is a new experimental kernel build, not a hardware-accepted
+release. A rebuilt matching peripheral kit and physical boot acceptance are
+still required. The workflow never flashes the phone or replaces its working
+BOOT or persistent state.
