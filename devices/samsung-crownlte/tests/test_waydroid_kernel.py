@@ -26,6 +26,10 @@ class AndroidKernelContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'ANDROID_BINDER_DEVICES'):
             module.verify(REQUIRED.replace('"binder,hwbinder,vndbinder"', '"binder"'), REQUIRED)
 
+    def test_native_32bit_vendor_service_support_is_required(self):
+        with self.assertRaisesRegex(ValueError, 'CONFIG_COMPAT:'):
+            module.verify(REQUIRED.replace('CONFIG_COMPAT=y', '# CONFIG_COMPAT is not set'), REQUIRED)
+
 
 if __name__ == '__main__':
     unittest.main()
