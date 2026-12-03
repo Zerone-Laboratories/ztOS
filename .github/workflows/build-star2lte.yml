@@ -1,0 +1,80 @@
+name: Build ztOS star2lte (experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (optional; leave empty for artifact-only naming)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-star2lte:
+    name: Build star2lte boot/root artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison dosfstools e2fsprogs flex libarchive-tools libelf-dev libssl-dev \
+            mtools qemu-user-static binfmt-support util-linux xz-utils zstd curl python3 \
+            rsync git ca-certificates
+
+      - name: Prepare Exynos9810 boot build inputs
+        run: |
+          git submodule update --init --recursive third_party/s9plus
+          mkdir -p build/toolchain
+          TC=build/toolchain/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu
+          if [ ! -x "$TC/bin/aarch64-none-linux-gnu-gcc" ]; then
+            curl -L --fail -o /tmp/aarch64-toolchain.tar.xz \
+              https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu.tar.xz
+            tar -C build/toolchain -xJf /tmp/aarch64-toolchain.tar.xz
+          fi
+          if [ ! -d build/linux-7.1/.git ]; then
+            git clone --depth 1 --branch v7.1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git build/linux-7.1
+          else
+            git -C build/linux-7.1 fetch --depth 1 origin tag v7.1
+            git -C build/linux-7.1 checkout -f v7.1
+          fi
+          mkdir -p firmware
+          base=https://raw.githubusercontent.com/SheroAbi/galaxy-s9plus-mainline-linux/main/firmware
+          for f in bcmdhd_sta.bin_b2 nvram.txt_r02a_b2 bcmdhd_clm.blob; do
+            [ -s "firmware/$f" ] || curl -L --fail -o "firmware/$f" "$base/$f"
+          done
+          mkdir -p stock
+          # TODO(star2lte): provide SM-G965F stock/TWRP RECOVERY reference for exact boot header/DTBH.
+          # Build script falls back to stock/RECOVERY.img if STAR2LTE-RECOVERY.img is absent.
+
+      - name: Build star2lte boot image (experimental)
+        run: |
+          scripts/build-boot.sh ztos-star2lte-boot --device star2lte --fallback recovery --power --touch --cpufreq --gpu --decon --wlan
+
+      - name: Build star2lte root image (experimental)
+        run: |
+          installer/ztos build --target star2lte --fresh --password toor --user zerone
+
+      - name: Package artifacts
+        run: |
+          mkdir -p release-assets
+          cp out/ztos-star2lte-boot.img release-assets/
+          zstd -T0 -10 -f build/ztos/star2lte/root.img -o release-assets/ztos-star2lte-root.img.zst
+          xz -T0 -9 -c build/ztos/star2lte/root.img > release-assets/ztos-star2lte-root.img.xz
+          cd release-assets
+          sha256sum * > SHA256SUMS-star2lte.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ztos-star2lte-experimental
+          path: release-assets/*
+          if-no-files-found: error

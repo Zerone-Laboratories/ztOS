@@ -1,29 +1,36 @@
 #!/bin/bash
 # Write a boot image to BOOT or RECOVERY of the Galaxy S9 from its running TWRP.
 #
-#   scripts/flash.sh BOOT|RECOVERY <image>
+#   scripts/flash.sh BOOT|RECOVERY <image> [device]
 #
-# Refuses to run without the stock backups, checks the device and the
-# partition mapping, verifies the copy on the phone before writing and the
-# partition after. Never reboots.
+# Refuses to run without stock backups, checks device identity and partition
+# mapping, verifies copy on phone before writing and partition after. Never reboots.
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 PART=${1:?BOOT or RECOVERY}
 IMG=${2:?image}
+DEVICE=${3:-${ZTOS_DEVICE:-starlte}}
 case "$PART" in
 BOOT) NODE=/dev/block/sda10 ;;
 RECOVERY) NODE=/dev/block/sda11 ;;
 *) echo "only BOOT or RECOVERY" >&2; exit 2 ;;
 esac
+case "$DEVICE" in
+starlte|star2lte) ;;
+*) echo "unknown device $DEVICE (expected starlte or star2lte)" >&2; exit 2 ;;
+esac
 for f in BOOT RECOVERY EFS; do
-	[ -s "$ROOT/stock/$f.img" ] || { echo "stock/$f.img missing: back up first" >&2; exit 1; }
+	if [ ! -s "$ROOT/stock/$f.img" ] && [ ! -s "$ROOT/stock/${DEVICE^^}-$f.img" ]; then
+		echo "stock/$f.img missing: back up first" >&2; exit 1
+	fi
 done
 [ "$(head -c 8 "$IMG")" = "ANDROID!" ] || { echo "not an Android boot image" >&2; exit 1; }
 BY=/dev/block/platform/11120000.ufs/by-name/$PART
 sh() { adb shell "$@" | tr -d '\r'; }
 [ "$(adb get-state)" = recovery ] || { echo "phone is not in recovery" >&2; exit 1; }
-[ "$(sh getprop ro.product.device)" = starlte ] || { echo "not a starlte" >&2; exit 1; }
-[ "$(sh readlink -f "$BY")" = "$NODE" ] || { echo "$PART is not $NODE" >&2; exit 1; }
+DEVPROP=$(sh getprop ro.product.device)
+[ "$DEVPROP" = "$DEVICE" ] || { echo "device is $DEVPROP, expected $DEVICE" >&2; exit 1; }
+[ "$(sh readlink -f "$BY")" = "$NODE" ] || { echo "$PART is not $NODE (got $(sh readlink -f "$BY"))" >&2; exit 1; }
 SIZE=$(stat -c %s "$IMG")
 [ "$SIZE" -le "$(sh blockdev --getsize64 "$BY")" ] || { echo "image does not fit" >&2; exit 1; }
 SUM=$(sha256sum "$IMG" | cut -d' ' -f1)
