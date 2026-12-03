@@ -20,7 +20,11 @@ set -uo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 IMG=${1:-$ROOT/out/arch-root.img}
 CHUNK=${2:-256}
-PART=/dev/sda25
+DEVICE=${ZTOS_DEVICE:-starlte}
+case "$DEVICE" in
+starlte|star2lte) PART=/dev/sda25 ;; # TODO(star2lte): verify USERDATA partition on SM-G965F
+*) echo "unknown device $DEVICE" >&2; exit 2 ;;
+esac
 HOST=172.16.42.2
 PORT=5557
 PSH=$ROOT/scripts/psh.py
@@ -31,7 +35,7 @@ trap 'rm -rf "$TMP"' EXIT
 SIZE=$(stat -c %s "$IMG")
 (( SIZE % (CHUNK * 1048576) == 0 )) || { echo "image size is not a multiple of ${CHUNK}M" >&2; exit 1; }
 N=$(( SIZE / (CHUNK * 1048576) ))
-echo "image $IMG: $SIZE bytes, $N chunks of ${CHUNK}M -> $PART"
+echo "image $IMG: $SIZE bytes, $N chunks of ${CHUNK}M -> $PART (device=$DEVICE)"
 
 psize=$("$PSH" -t 20 "blockdev --getsize64 $PART" | tr -dc 0-9)
 [ -n "$psize" ] && [ "$psize" -ge "$SIZE" ] ||

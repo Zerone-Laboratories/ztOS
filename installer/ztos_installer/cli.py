@@ -4,6 +4,7 @@
     ztos install                 the guided installer (asks where, and who you are)
     ztos install --target qemu   ztOS in the QEMU emulator, to try it on this computer
     ztos install --target starlte   ztOS on a Galaxy S9
+    ztos install --target star2lte  ztOS on a Galaxy S9+ (experimental)
     ztos emulator                start the emulator with the ztOS installed there
     ztos build --target T        only build the system (for qemu: the disk too)
     ztos build --target gsi      the generic system image alone, for ztConflo (--gsi)
@@ -77,9 +78,10 @@ def wizard(args) -> b.Settings:
         print("Where should ztOS go?")
         print("  1. the emulator (QEMU) on this computer: try it, nothing else is touched")
         print("  2. a Samsung Galaxy S9 (starlte): replaces Android, erases the phone's data")
-        target = {"1": "qemu", "2": "starlte"}[prompt("1 or 2", "1", lambda a: None if a in ("1", "2") else "1 or 2")]
-    if target == "starlte":
-        print(t.PHONE_GUIDE)
+        print("  3. a Samsung Galaxy S9+ (star2lte): EXPERIMENTAL bring-up, verify on device")
+        target = {"1": "qemu", "2": "starlte", "3": "star2lte"}[prompt("1, 2 or 3", "1", lambda a: None if a in ("1", "2", "3") else "1, 2 or 3")]
+    if target in ("starlte", "star2lte"):
+        print(t.phone_guide(target))
         if not ask("Go on?", default=False):
             sys.exit(0)
     s = b.Settings(target=target)
@@ -101,7 +103,7 @@ def wizard(args) -> b.Settings:
                                          lambda a: None if re.fullmatch(r"[a-zA-Z0-9-]{1,63}", a) else "letters, digits and -")
     s.timezone = args.timezone or prompt("  time zone", "UTC", valid_timezone)
     s.fresh = args.fresh
-    where = {"qemu": "the emulator", "starlte": "the Galaxy S9"}.get(target, f"the {target}")
+    where = {"qemu": "the emulator", "starlte": "the Galaxy S9", "star2lte": "the Galaxy S9+ (experimental)"}.get(target, f"the {target}")
     print(f"\nztOS for {where}, user {s.user}, "
           f"named {s.hostname}, time zone {s.timezone}.")
     if s.machine == "aarch64":
@@ -137,9 +139,10 @@ def cmd_install(args):
             print("\nWhere should ztOS go?")
             print("  1. the emulator (QEMU) on this computer: try it, nothing else is touched")
             print("  2. a Samsung Galaxy S9 (starlte): replaces Android, erases the phone's data")
-            target = {"1": "qemu", "2": "starlte"}[prompt("1 or 2", "1", lambda a: None if a in ("1", "2") else "1 or 2")]
-        if target == "starlte":
-            print(t.PHONE_GUIDE)
+            print("  3. a Samsung Galaxy S9+ (star2lte): EXPERIMENTAL bring-up, verify on device")
+            target = {"1": "qemu", "2": "starlte", "3": "star2lte"}[prompt("1, 2 or 3", "1", lambda a: None if a in ("1", "2", "3") else "1, 2 or 3")]
+        if target in ("starlte", "star2lte"):
+            print(t.phone_guide(target))
             if not ask("Go on?", default=False):
                 sys.exit(0)
         from . import download
@@ -162,7 +165,7 @@ def cmd_install(args):
                 else:
                     print("Start it later with: installer/ztos emulator")
             else:
-                t.install_phone(image, ask)
+                t.install_phone(image, ask, s.target)
             return
 
     s = wizard(args)
@@ -182,7 +185,7 @@ def cmd_install(args):
     elif s.target in b.ARCHES:
         t.install_pc(s, image)
     else:
-        t.install_phone(image, ask)
+        t.install_phone(image, ask, s.target)
 
 
 def cmd_build(args):
@@ -223,7 +226,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command")
 
     def with_settings(p):
-        p.add_argument("--target", choices=["qemu", "starlte", "fujitsu-tablet", "gsi"])
+        p.add_argument("--target", choices=["qemu", "starlte", "star2lte", "fujitsu-tablet", "gsi"])
         p.add_argument("--arch", choices=["aarch64", "x86_64"], help="the GSI's architecture (a device has its own)")
         p.add_argument("--user")
         p.add_argument("--password", help="(else asked; never stored)")

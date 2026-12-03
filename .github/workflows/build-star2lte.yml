@@ -1,0 +1,129 @@
+name: Build ztOS star2lte (experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (optional; creates GitHub release when set)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-star2lte:
+    name: Build star2lte boot/root/full zip artifacts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison dosfstools e2fsprogs flex libarchive-tools libelf-dev libssl-dev \
+            mtools qemu-user-static binfmt-support util-linux xz-utils zstd curl python3 \
+            rsync git ca-certificates zip unzip
+
+      - name: Prepare Exynos9810 boot build inputs
+        run: |
+          git submodule update --init --recursive third_party/s9plus
+          mkdir -p build/toolchain
+          TC=build/toolchain/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu
+          if [ ! -x "$TC/bin/aarch64-none-linux-gnu-gcc" ]; then
+            curl -L --fail -o /tmp/aarch64-toolchain.tar.xz \
+              https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu.tar.xz
+            tar -C build/toolchain -xJf /tmp/aarch64-toolchain.tar.xz
+          fi
+          if [ ! -d build/linux-7.1/.git ]; then
+            git clone --depth 1 --branch v7.1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git build/linux-7.1
+          else
+            git -C build/linux-7.1 fetch --depth 1 origin tag v7.1
+            git -C build/linux-7.1 checkout -f v7.1
+          fi
+          mkdir -p firmware
+          base=https://raw.githubusercontent.com/SheroAbi/galaxy-s9plus-mainline-linux/main/firmware
+          for f in bcmdhd_sta.bin_b2 nvram.txt_r02a_b2 bcmdhd_clm.blob; do
+            [ -s "firmware/$f" ] || curl -L --fail -o "firmware/$f" "$base/$f"
+          done
+          mkdir -p stock
+          # TODO(star2lte): provide SM-G965F stock/TWRP RECOVERY reference for exact boot header/DTBH.
+
+      - name: Build star2lte boot image (experimental)
+        run: |
+          scripts/build-boot.sh ztos-star2lte-boot --device star2lte --fallback recovery --power --touch --cpufreq --gpu --decon --wlan
+
+      - name: Build star2lte root image (experimental)
+        run: |
+          installer/ztos build --target star2lte --fresh --password toor --user zerone
+
+      - name: Package artifacts and full zip
+        run: |
+          set -euo pipefail
+          RELEASE_DIR="release-assets"
+          PKG_DIR="ztos-star2lte-full"
+          rm -rf "$RELEASE_DIR" "$PKG_DIR"
+          mkdir -p "$RELEASE_DIR" "$PKG_DIR"
+
+          cp out/ztos-star2lte-boot.img "$PKG_DIR/"
+          cp build/ztos/star2lte/root.img "$PKG_DIR/ztos-star2lte-root.img"
+          zstd -T0 -10 -f build/ztos/star2lte/root.img -o "$PKG_DIR/ztos-star2lte-root.img.zst"
+          xz -T0 -9 -c build/ztos/star2lte/root.img > "$PKG_DIR/ztos-star2lte-root.img.xz"
+          cp docs/star2lte-experimental.md "$PKG_DIR/README-star2lte.txt"
+
+          cat > "$PKG_DIR/FLASHING-star2lte.txt" <<'TXT'
+          ztOS star2lte (SM-G965F) EXPERIMENTAL - NOT HARDWARE VERIFIED
+
+          DANGER:
+          - Flashing root.img to USERDATA erases user data.
+          - Do NOT touch EFS/modem partitions.
+          - Keep TWRP, stock firmware, EFS backup, and Odin/Heimdall restore ready.
+
+          Expected files:
+          - ztos-star2lte-boot.img
+          - ztos-star2lte-root.img / .zst / .xz
+
+          TWRP/adb manual outline (verify device first):
+          1. adb shell getprop ro.product.device  # must be star2lte
+          2. Verify by-name partition mapping for BOOT/RECOVERY/USERDATA.
+          3. Flash boot image to BOOT partition only after verification.
+          4. Push root.img in verified chunks to USERDATA (see repo scripts/flash-root.sh).
+          5. Reboot and be ready to restore if it fails.
+
+          TODO: verify SM-G965F partition mapping, recovery reference, Wi-Fi/NVRAM, battery/profile.
+          TXT
+
+          (cd "$PKG_DIR" && sha256sum * > SHA256SUMS.txt)
+          (cd "$RELEASE_DIR"/.. && zip -r "$RELEASE_DIR/ztos-star2lte-full.zip" "$PKG_DIR")
+
+          cp "$PKG_DIR"/ztos-star2lte-boot.img "$RELEASE_DIR/"
+          cp "$PKG_DIR"/ztos-star2lte-root.img.zst "$RELEASE_DIR/"
+          cp "$PKG_DIR"/ztos-star2lte-root.img.xz "$RELEASE_DIR/"
+          cp "$PKG_DIR"/SHA256SUMS.txt "$RELEASE_DIR/SHA256SUMS-star2lte.txt"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ztos-star2lte-experimental-full
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Create GitHub Release (optional)
+        if: ${{ github.event.inputs.tag_name != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name }}
+          name: ztOS star2lte ${{ github.event.inputs.tag_name }}
+          draft: true
+          prerelease: true
+          body: |
+            Experimental/untested Galaxy S9+ (SM-G965F, star2lte) bring-up artifacts.
+            Verify device, partition mapping, backups, and recovery path before flashing.
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

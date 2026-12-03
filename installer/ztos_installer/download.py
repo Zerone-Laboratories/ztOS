@@ -87,21 +87,19 @@ def get_prebuilt(target: str) -> tuple[Path, Path | None]:
     assets = {a["name"]: a["browser_download_url"] for a in info.get("assets", [])}
     has_zstd = shutil.which("zstd") is not None
 
-    if target == "starlte":
-        out_dir = WORK / "starlte"
+    if target in ("starlte", "star2lte"):
+        out_dir = WORK / target
         out_dir.mkdir(parents=True, exist_ok=True)
 
-        # 1. Boot image
-        boot_url = assets.get("ztos-starlte-boot.img") or assets.get("ztos-boot.img")
+        boot_candidates = [f"ztos-{target}-boot.img"] + (["ztos-boot.img"] if target == "starlte" else [])
+        boot_url = next((assets.get(n) for n in boot_candidates if assets.get(n)), None)
         if not boot_url:
-            raise Fail("Release is missing ztos-starlte-boot.img")
-        boot_path = ROOT / "out" / "ztos-boot.img"
+            raise Fail(f"Release is missing {boot_candidates[0]}")
+        boot_path = ROOT / "out" / f"ztos-{target}-boot.img"
         download_file(boot_url, boot_path)
 
-        # 2. Root image (prefer .zst if zstd available, else .xz)
-        root_zst = assets.get("ztos-starlte-root.img.zst")
-        root_xz = assets.get("ztos-starlte-root.img.xz")
-
+        root_zst = assets.get(f"ztos-{target}-root.img.zst")
+        root_xz = assets.get(f"ztos-{target}-root.img.xz")
         if root_zst and has_zstd:
             archive = download_file(root_zst, out_dir / "root.img.zst")
         elif root_xz:
@@ -109,7 +107,7 @@ def get_prebuilt(target: str) -> tuple[Path, Path | None]:
         elif root_zst:
             archive = download_file(root_zst, out_dir / "root.img.zst")
         else:
-            raise Fail("Release is missing ztos-starlte-root.img archive")
+            raise Fail(f"Release is missing ztos-{target}-root.img archive")
 
         root_img = out_dir / "root.img"
         decompress_image(archive, root_img)

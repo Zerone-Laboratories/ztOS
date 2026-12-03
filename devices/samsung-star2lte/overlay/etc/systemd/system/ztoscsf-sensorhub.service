@@ -1,0 +1,16 @@
+[Unit]
+Description=ztOSCoreSensorFramework, sensor hub: Broadcom's daemon for the Galaxy S9's BCM4773
+After=multi-user.target
+
+[Service]
+ExecStartPre=/usr/local/sbin/ztoscsf-sensorhub
+ExecStart=/usr/local/sbin/ztoscsf-sensorhub --run
+# ztOSCOR-U (ztoscoru) owns the two recovery attempts. Do not restart a dead hub forever.
+Restart=no
+KillMode=control-group
+TimeoutStopSec=5
+# the sleep hold of a start that was killed (see ztoscsf-sensorhub)
+ExecStopPost=-/bin/rm -f /run/zrn-sleepd/inhibit/timed-hub
+
+[Install]
+WantedBy=graphical.target

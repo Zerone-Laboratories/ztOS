@@ -28,17 +28,21 @@ B=$ROOT/build
 SRC=$B/linux-7.1
 PORT=$ROOT/third_party/s9plus
 TC=$B/toolchain/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu/bin
-REF=$ROOT/stock/RECOVERY.img    # TWRP for starlte: a header and DTBH sboot accepts
+REF=${REF_OVERRIDE:-$ROOT/stock/RECOVERY.img}    # stock/TWRP reference; override with --ref
 export PATH=$TC:$PATH LC_ALL=C ARCH=arm64 CROSS_COMPILE=aarch64-none-linux-gnu-
 
 NAME=${1:?image name}
 shift
+DEVICE=${ZTOS_DEVICE:-starlte}
 FALLBACK=boot
 DTS_FLAGS=()
 EXTRA=
 UFS=1 ACPM= CPUFREQ= GPU= DECON= WLAN= PMDEBUG= LOCKUP=
+REF_OVERRIDE=
 while [ $# -gt 0 ]; do
 	case "$1" in
+	--device) DEVICE=$2; shift ;;
+	--ref) REF_OVERRIDE=$2; shift ;;
 	--fallback) FALLBACK=$2; shift ;;
 	--no-ufs) UFS= ;;
 	--power) DTS_FLAGS+=(--power) ;;
@@ -64,14 +68,50 @@ esac
 mkdir -p "$ROOT/out"
 OUT=$ROOT/out/$NAME
 
+case "$DEVICE" in
+starlte)
+	DTS=arch/arm64/boot/dts/exynos/exynos9810-starlte-zt.dts
+		BASE_DTS="$PORT/src/mainline-dts/exynos9810-star2lte.dts"
+	REF_DEFAULT=$ROOT/stock/RECOVERY.img
+	;;
+star2lte)
+	DTS=arch/arm64/boot/dts/exynos/exynos9810-star2lte-zt.dts
+	DTB=$SRC/out/arch/arm64/boot/dts/exynos/exynos9810-star2lte-zt.dtb
+	BASE_DTS="$PORT/src/mainline-dts/exynos9810-star2lte.dts"
+	REF_DEFAULT=$ROOT/stock/STAR2LTE-RECOVERY.img
+	[ -f "$REF_DEFAULT" ] || REF_DEFAULT=$ROOT/stock/RECOVERY.img
+	echo "WARNING: star2lte is experimental/untested on SM-G965F" >&2
+	;;
+*)
+	echo "unknown --device $DEVICE (expected starlte or star2lte)" >&2; exit 2 ;;
+esac
+if [ -n "$REF_OVERRIDE" ]; then
+	REF="$REF_OVERRIDE"
+elif [ -f "$REF_DEFAULT" ]; then
+	REF="$REF_DEFAULT"
+fi
+
 echo "=== device tree ==="
-DTS=arch/arm64/boot/dts/exynos/exynos9810-starlte-zt.dts
-python3 "$ROOT/kernel/make-dts.py" "$PORT/src/mainline-dts/exynos9810-star2lte.dts" \
-	"$SRC/$DTS" "${DTS_FLAGS[@]}" --fallback "$FALLBACK"
-grep -q starlte-zt "$SRC/arch/arm64/boot/dts/exynos/Makefile" ||
-	sed -i 's|^\(\s*\)exynos9810-starlte.dtb\(.*\)$|&\n\1exynos9810-starlte-zt.dtb\2|' \
+if [ "$DEVICE" = starlte ]; then
+	python3 "$ROOT/kernel/make-dts.py" "$BASE_DTS" "$SRC/$DTS" "${DTS_FLAGS[@]}" --fallback "$FALLBACK"
+else
+	# star2lte bring-up: use S9+ base DTS directly. TODO: verify star2lte-specific deltas.
+	cp "$BASE_DTS" "$SRC/$DTS"
+	if [ "$FALLBACK" = recovery ]; then
+		python3 - "$SRC/$DTS" <<'PY'
+import sys, pathlib
+p=pathlib.Path(sys.argv[1]); s=p.read_text(); n=s.replace('exynos9810-inform3 = <0x12345670>','exynos9810-inform3 = <0x12345674>',1)
+if n==s:
+    raise SystemExit('inform3 not found in star2lte DTS')
+p.write_text(n)
+PY
+	fi
+fi
+DTB_NAME=$(basename "$DTS" .dts).dtb
+grep -q "$DTB_NAME" "$SRC/arch/arm64/boot/dts/exynos/Makefile" ||
+	sed -i "s|^\(\s*\)exynos9810-starlte.dtb\(.*\)$|&\n\1${DTB_NAME}\2|" \
 		"$SRC/arch/arm64/boot/dts/exynos/Makefile"
-grep -q starlte-zt "$SRC/arch/arm64/boot/dts/exynos/Makefile"
+grep -q "$DTB_NAME" "$SRC/arch/arm64/boot/dts/exynos/Makefile"
 
 echo "=== port drivers ==="
 BUILD=$B bash "$PORT/scripts/build/apply_drivers.sh" "$SRC" | tail -n 3
