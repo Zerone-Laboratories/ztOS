@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (optional; leave empty for artifact-only naming)'
+        description: 'Release tag (optional; creates GitHub release when set)'
         required: false
         default: ''
 
@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-star2lte:
-    name: Build star2lte boot/root artifacts
+    name: Build star2lte boot/root/full zip artifacts
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -28,7 +28,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison dosfstools e2fsprogs flex libarchive-tools libelf-dev libssl-dev \
             mtools qemu-user-static binfmt-support util-linux xz-utils zstd curl python3 \
-            rsync git ca-certificates
+            rsync git ca-certificates zip unzip
 
       - name: Prepare Exynos9810 boot build inputs
         run: |
@@ -53,7 +53,6 @@ jobs:
           done
           mkdir -p stock
           # TODO(star2lte): provide SM-G965F stock/TWRP RECOVERY reference for exact boot header/DTBH.
-          # Build script falls back to stock/RECOVERY.img if STAR2LTE-RECOVERY.img is absent.
 
       - name: Build star2lte boot image (experimental)
         run: |
@@ -63,18 +62,68 @@ jobs:
         run: |
           installer/ztos build --target star2lte --fresh --password toor --user zerone
 
-      - name: Package artifacts
+      - name: Package artifacts and full zip
         run: |
-          mkdir -p release-assets
-          cp out/ztos-star2lte-boot.img release-assets/
-          zstd -T0 -10 -f build/ztos/star2lte/root.img -o release-assets/ztos-star2lte-root.img.zst
-          xz -T0 -9 -c build/ztos/star2lte/root.img > release-assets/ztos-star2lte-root.img.xz
-          cd release-assets
-          sha256sum * > SHA256SUMS-star2lte.txt
+          set -euo pipefail
+          RELEASE_DIR="release-assets"
+          PKG_DIR="ztos-star2lte-full"
+          rm -rf "$RELEASE_DIR" "$PKG_DIR"
+          mkdir -p "$RELEASE_DIR" "$PKG_DIR"
+
+          cp out/ztos-star2lte-boot.img "$PKG_DIR/"
+          cp build/ztos/star2lte/root.img "$PKG_DIR/ztos-star2lte-root.img"
+          zstd -T0 -10 -f build/ztos/star2lte/root.img -o "$PKG_DIR/ztos-star2lte-root.img.zst"
+          xz -T0 -9 -c build/ztos/star2lte/root.img > "$PKG_DIR/ztos-star2lte-root.img.xz"
+          cp docs/star2lte-experimental.md "$PKG_DIR/README-star2lte.txt"
+
+          cat > "$PKG_DIR/FLASHING-star2lte.txt" <<'TXT'
+          ztOS star2lte (SM-G965F) EXPERIMENTAL - NOT HARDWARE VERIFIED
+
+          DANGER:
+          - Flashing root.img to USERDATA erases user data.
+          - Do NOT touch EFS/modem partitions.
+          - Keep TWRP, stock firmware, EFS backup, and Odin/Heimdall restore ready.
+
+          Expected files:
+          - ztos-star2lte-boot.img
+          - ztos-star2lte-root.img / .zst / .xz
+
+          TWRP/adb manual outline (verify device first):
+          1. adb shell getprop ro.product.device  # must be star2lte
+          2. Verify by-name partition mapping for BOOT/RECOVERY/USERDATA.
+          3. Flash boot image to BOOT partition only after verification.
+          4. Push root.img in verified chunks to USERDATA (see repo scripts/flash-root.sh).
+          5. Reboot and be ready to restore if it fails.
+
+          TODO: verify SM-G965F partition mapping, recovery reference, Wi-Fi/NVRAM, battery/profile.
+          TXT
+
+          (cd "$PKG_DIR" && sha256sum * > SHA256SUMS.txt)
+          (cd "$RELEASE_DIR"/.. && zip -r "$RELEASE_DIR/ztos-star2lte-full.zip" "$PKG_DIR")
+
+          cp "$PKG_DIR"/ztos-star2lte-boot.img "$RELEASE_DIR/"
+          cp "$PKG_DIR"/ztos-star2lte-root.img.zst "$RELEASE_DIR/"
+          cp "$PKG_DIR"/ztos-star2lte-root.img.xz "$RELEASE_DIR/"
+          cp "$PKG_DIR"/SHA256SUMS.txt "$RELEASE_DIR/SHA256SUMS-star2lte.txt"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ztos-star2lte-experimental
+          name: ztos-star2lte-experimental-full
           path: release-assets/*
           if-no-files-found: error
+
+      - name: Create GitHub Release (optional)
+        if: ${{ github.event.inputs.tag_name != '' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name }}
+          name: ztOS star2lte ${{ github.event.inputs.tag_name }}
+          draft: true
+          prerelease: true
+          body: |
+            Experimental/untested Galaxy S9+ (SM-G965F, star2lte) bring-up artifacts.
+            Verify device, partition mapping, backups, and recovery path before flashing.
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
