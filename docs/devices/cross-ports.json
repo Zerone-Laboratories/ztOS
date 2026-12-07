@@ -1,6 +1,6 @@
 {
- "generated": "2026-11-28T11:47:36+00:00",
- "pmaports": "c20e3b4a9448c790399db526cd5d0f1b271efda0",
+ "generated": "2026-12-07T13:29:41+00:00",
+ "pmaports": "529c72dd6948ca0fcf4859c6e9504f7e083fc3b5",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -191,22 +191,6 @@
    "archived": false,
    "flash_method": "fastboot",
    "kernel": "linux-ayaneo-pocket-s2",
-   "screen": "",
-   "warnings": []
-  },
-  {
-   "codename": "ayn-odin",
-   "name": "AYN Odin",
-   "manufacturer": "AYN",
-   "year": "2021",
-   "chassis": "tablet",
-   "category": "testing",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-ayn-odin",
    "screen": "",
    "warnings": []
   },
@@ -918,6 +902,24 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-msm8916",
    "screen": "720x1280",
+   "warnings": [
+    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
+   ]
+  },
+  {
+   "codename": "ayn-odin",
+   "name": "AYN Odin",
+   "manufacturer": "AYN",
+   "year": "2021",
+   "chassis": "tablet",
+   "category": "archived",
+   "soc": "sdm845",
+   "gpu_driver": "freedreno",
+   "accelerated": true,
+   "archived": true,
+   "flash_method": "fastboot",
+   "kernel": "linux-ayn-odin",
+   "screen": "",
    "warnings": [
     "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
    ]
@@ -2021,24 +2023,6 @@
    ]
   },
   {
-   "codename": "ayn-odin-3",
-   "name": "AYN Odin 3",
-   "manufacturer": "AYN",
-   "year": "2025",
-   "chassis": "tablet",
-   "category": "testing",
-   "soc": "cq8725s",
-   "gpu_driver": "",
-   "accelerated": false,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-ayn-odin-3",
-   "screen": "",
-   "warnings": [
-    "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !"
-   ]
-  },
-  {
    "codename": "fairphone-fp6",
    "name": "Fairphone (Gen. 6)",
    "manufacturer": "Fairphone",
@@ -2234,6 +2218,25 @@
    "screen": "",
    "warnings": [
     "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !"
+   ]
+  },
+  {
+   "codename": "ayn-odin-3",
+   "name": "AYN Odin 3",
+   "manufacturer": "AYN",
+   "year": "2025",
+   "chassis": "tablet",
+   "category": "archived",
+   "soc": "cq8725s",
+   "gpu_driver": "",
+   "accelerated": false,
+   "archived": true,
+   "flash_method": "fastboot",
+   "kernel": "linux-ayn-odin-3",
+   "screen": "",
+   "warnings": [
+    "Unable to detect a Graphics Accelerator for the selected device, the Metro Shell will not start or work properly !",
+    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
    ]
   },
   {
