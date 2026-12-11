@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-07T13:29:41+00:00",
- "pmaports": "529c72dd6948ca0fcf4859c6e9504f7e083fc3b5",
+ "generated": "2026-12-11T19:37:02+00:00",
+ "pmaports": "96e495d35ca44a1a307ebac5be2cc8a86eeb214a",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -768,6 +768,22 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm670",
    "screen": "1080x2340",
+   "warnings": []
+  },
+  {
+   "codename": "xiaomi-sheng",
+   "name": "Xiaomi Mi Pad 6s Pro 12.4",
+   "manufacturer": "Xiaomi",
+   "year": "2024",
+   "chassis": "tablet",
+   "category": "testing",
+   "soc": "sm8550",
+   "gpu_driver": "freedreno",
+   "accelerated": true,
+   "archived": false,
+   "flash_method": "fastboot",
+   "kernel": "linux-postmarketos-qcom-sm8550",
+   "screen": "",
    "warnings": []
   },
   {
