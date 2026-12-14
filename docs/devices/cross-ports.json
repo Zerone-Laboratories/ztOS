@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-11T19:37:02+00:00",
- "pmaports": "96e495d35ca44a1a307ebac5be2cc8a86eeb214a",
+ "generated": "2026-12-14T19:19:04+00:00",
+ "pmaports": "934e445a719c210094b1327f3111d093580c8e43",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -767,7 +767,7 @@
    "archived": false,
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm670",
-   "screen": "1080x2340",
+   "screen": "",
    "warnings": []
   },
   {
