@@ -1,0 +1,229 @@
+{
+  "id": "samsung-beyond1lte",
+  "name": "Samsung Galaxy S10",
+  "maker": "Samsung",
+  "model": "SM-G973F",
+  "codename": "beyond1lte",
+  "maintainer": "x13alx",
+  "contact": "https://github.com/x13alx/ztOS-beyond1lte",
+  "added": "2026-12-22",
+  "summary": "ztOS on the Exynos Galaxy S10 (SM-G973F), on mainline Linux 7.3.7. Started from omonullOS for the S10 5G (same SoC), with its own device tree, drivers, recovery and system apps. Boots from internal storage; display, touch, GPU, Wi-Fi, calls with audio both ways, SMS and 4G data work. ztOS 0.6.0 alpha, the maintainer's test phone. Only the SM-G973F has been tried.\nOnly the SM-G973F. The S10e, S10+, S10 5G and Snapdragon models are different phones. Do not flash this on them.\n\nNo images are published. BOOT and the system image are built from the source repository.\n\nNo firmware in the image. Wi-Fi, Bluetooth and audio firmware are copied from the phone's own VENDOR partition. EFS is never written.\n\nBattery and heat. There is no sleep yet: the battery drains faster than under Android.",
+  "photo": "photo.jpg",
+  "photo_caption": "",
+  "specs": [
+    [
+      "SoC",
+      "Samsung Exynos 9820"
+    ],
+    [
+      "CPU",
+      "2x Mongoose M4, 2x Cortex-A75, 4x Cortex-A55"
+    ],
+    [
+      "GPU",
+      "Mali-G76 MP12 (Panfrost)"
+    ],
+    [
+      "RAM",
+      "8 GB"
+    ],
+    [
+      "Storage",
+      "128 GB UFS 2.1 (Toshiba THGAF8T0T43BAIRA)"
+    ],
+    [
+      "Display",
+      "6.1 in, 1440x3040 Dynamic AMOLED"
+    ],
+    [
+      "Battery",
+      "3400 mAh"
+    ],
+    [
+      "Kernel",
+      "Mainline Linux 7.3.7, modules for the phone's hardware"
+    ],
+    [
+      "Released",
+      "2019"
+    ],
+    [
+      "Source",
+      "https://github.com/x13alx/ztOS-beyond1lte"
+    ]
+  ],
+  "install": {
+    "markdown": "This wipes the phone (USERDATA is overwritten) and needs an unlocked bootloader, which trips Knox for good. Back up EFS first and keep the copy off the phone. Never flash sboot.bin or any boot-chain partition other than BOOT: on the Exynos 9820 that bricks the phone.\n\nThere is no ready-made image: build BOOT and the system image from the repository, then follow the guide (in French): https://github.com/x13alx/ztOS-beyond1lte/blob/main/docs/installation.md"
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": "uniLoader in BOOT, read-only system, data in USERDATA; own recovery"
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": "1440x3040, 60 fps"
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "working",
+      "notes": "manual"
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "working",
+      "notes": "Panfrost, OpenGL ES 3.1"
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "working",
+      "notes": "Bixby key too"
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "partial",
+      "notes": "5 V charging works; 9 V fast charge is written but not switched on"
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "broken",
+      "notes": "not switched on yet: the phone stays awake with the screen off"
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "working",
+      "notes": "BCM4375 over PCIe; firmware from the phone's own VENDOR"
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "partial",
+      "notes": "stays on and finds devices; no speaker connected yet"
+    },
+    {
+      "category": "Network",
+      "feature": "Mobile data",
+      "status": "working",
+      "notes": "4G LTE, IPv4 only"
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "SIM and signal",
+      "status": "working",
+      "notes": "PIN asked at unlock"
+    },
+    {
+      "category": "Modem",
+      "feature": "SMS",
+      "status": "working",
+      "notes": "send and receive"
+    },
+    {
+      "category": "Modem",
+      "feature": "Calls",
+      "status": "working",
+      "notes": "incoming and outgoing, audio both ways (guided test, 2026-12-15); no VoLTE"
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "working",
+      "notes": "Both speakers and the earpiece"
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "partial",
+      "notes": "works in calls; recording level very low"
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "broken",
+      "notes": "not started"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "broken",
+      "notes": "sensor hub never powered yet"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "broken",
+      "notes": "sensor hub never powered yet"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "broken",
+      "notes": "sensor hub never powered yet"
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "broken",
+      "notes": "drivers written, not switched on"
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "broken",
+      "notes": "not started"
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "working",
+      "notes": "French, English, German; own Phone, Messages, Contacts, Clock, Music, Gallery, Files, Browser and Store apps"
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztOSIAL (ztos-ial test)",
+      "status": "untested",
+      "notes": "the port started from ztOS 0.2.1, before the GSI and device layer split"
+    }
+  ],
+  "notes": []
+}
