@@ -33,8 +33,10 @@ install -m644 "$DEVROOT/prebuilts/power/zrn-sleep-init.ko" \
 # the cameras: loaded by hand with zrn-cam-probe, never at boot
 install -Dm755 "$DEVROOT/camera/driver/zrn-cam-probe" "$R/usr/local/sbin/zrn-cam-probe"
 install -Dm644 "$DEVROOT/camera/driver/90-zrn-cam.rules" "$R/etc/udev/rules.d/90-zrn-cam.rules"
-if [ -f "$DEVROOT/camera/driver/zrn-cam.ko" ]; then
-	install -Dm644 "$DEVROOT/camera/driver/zrn-cam.ko" "$R/var/lib/zrn-cam/zrn-cam.ko"
+CAM_KO=$DEVROOT/camera/driver/zrn-cam.ko
+[ -f "$CAM_KO" ] || CAM_KO=$DEVROOT/prebuilts/camera/zrn-cam.ko
+if [ -f "$CAM_KO" ]; then
+	install -Dm644 "$CAM_KO" "$R/var/lib/zrn-cam/zrn-cam.ko"
 else
 	echo "WARNING: no camera/driver/zrn-cam.ko: this image has no camera driver" >&2
 fi

@@ -67,6 +67,7 @@ enum { PB03, PB02, PMIC_N };
 
 #define BUS_PB03	99
 #define BUS_PB02	100
+#define BUS_PB02_FLASH	97	/* zrn-flash's S2MPB02 bus on the same gpp6-0/1 pins */
 #define BUS_SENSOR	101
 #define BUS_ACT		102
 #define ADDR_APERTURE	0x4c
@@ -196,6 +197,7 @@ static char result[16384];
 static size_t result_len;
 static void __iomem *peri;
 static struct i2c_client *pmic[PMIC_N];
+static struct i2c_client pb02_shared;	/* bare client on zrn-flash's bus */
 static struct i2c_gpio_platform_data i2c_100k = { .udelay = 5 };
 
 static struct gpiod_lookup_table pb03_gpios = {
@@ -255,6 +257,19 @@ static int pmic_buses(void)
 
 		if (pmic[b[i].id])
 			continue;
+		/* zrn-flash already owns gpp6-0/1 as i2c-gpio.97 for the
+		 * S2MPB02. Share that adapter instead of failing with -EBUSY
+		 * on those pins; its 0x59 client is the flash's, so use a
+		 * bare client handle for the regulator registers. */
+		if (b[i].id == PB02) {
+			ad = i2c_get_adapter(BUS_PB02_FLASH);
+			if (ad) {
+				pb02_shared.adapter = ad;
+				pb02_shared.addr = b[i].addr;
+				pmic[PB02] = &pb02_shared;
+				continue;
+			}
+		}
 		gpiod_add_lookup_table(b[i].t);
 		pd = platform_device_register_data(NULL, "i2c-gpio", b[i].bus, &i2c_100k, sizeof(i2c_100k));
 		if (IS_ERR(pd))

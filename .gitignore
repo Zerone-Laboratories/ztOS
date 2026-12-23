@@ -16,6 +16,7 @@ third_party/vendor-kernel/
 *.ko
 !prebuilts/modules/*.ko
 !prebuilts/power/*.ko
+!prebuilts/camera/*.ko
 *.mod
 *.mod.c
 .*.cmd
