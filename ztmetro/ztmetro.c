@@ -514,6 +514,7 @@ enum touch_role {
 	ROLE_CLOSE,	/* started at the left edge over an app */
 	ROLE_NAV,	/* on the nav bar */
 	ROLE_LOCK,	/* on the lock screen */
+	ROLE_POWEROFF,	/* dragging the WP 8.1 slide-to-power-off curtain */
 	ROLE_SWITCH,	/* among the app switcher's cards */
 	ROLE_KEY,	/* on the keyboard */
 	ROLE_CURSOR,	/* holding the keyboard cursor dot */
@@ -1071,6 +1072,15 @@ struct zt_server {
 	int screen_timeout;		/* seconds of no input before the screen sleeps; 0: never */
 	uint32_t idle_armed_ms;
 	struct wl_event_source *idle_timer;
+	bool power_down, power_skip_lock;
+	enum { PO_OFF = 0, PO_OPEN, PO_DISMISSING, PO_SLIDING_OUT, PO_GOODBYE } poweroff_state;
+	bool poweroff_preview, poweroff_dragging;
+	float poweroff_y, poweroff_bg_alpha, poweroff_curtain_alpha, poweroff_goodbye_alpha;
+	uint32_t poweroff_bounce_start;
+	float poweroff_bounce_dy;
+	struct zt_layer poweroff_layer, poweroff_goodbye_layer;
+	struct wl_event_source *power_shutdown_timer, *poweroff_cancel_timer, *poweroff_exec_timer,
+		*power_hard_timer, *poweroff_bounce_timer;
 	int uevent_fd;
 	struct wl_event_source *uevent_source;
 	float osk_slide;		/* 0 hidden, 1 up */
@@ -8305,7 +8315,8 @@ static bool scroll_held(struct zt_server *server, bool list);
 /* Start or the list moving (a finger on it, gliding, the two changing
  * places): what is drawn on every frame then has to fit one vblank */
 static bool shell_in_motion(struct zt_server *server) {
-	if (server->moving || server->page_moving || animating(server, &server->page) ||
+	if (server->poweroff_state != PO_OFF ||
+			server->moving || server->page_moving || animating(server, &server->page) ||
 			scroll_held(server, false) || scroll_held(server, true) ||
 			(int32_t)(server->drag_until - now_ms()) > 0) {
 		return true;
@@ -15363,6 +15374,216 @@ static void tone_rgb(int kelvin, float rgb[3]) {
 	rgb[2] = (float)fmin(1.0, fmax(0.0, b / b0));
 }
 
+/* ---- slide down to power off (Windows Phone 8.1) ---------------------------
+ * Holding power drops the lock-screen wallpaper like a curtain partway down
+ * the screen: "slide down to power off" and a chevron, bouncing gently on a
+ * damped period while idle. Sliding it down all the way clears the curtain
+ * off screen first, then reveals "goodbye" on black before shutting down. */
+static void activity(struct zt_server *server);
+#define PO_REST(server) (-0.46f * (float)(server)->height)
+
+static void draw_poweroff_curtain(struct zt_server *server) {
+	if (!server->lock_wall && server->lock_wall_path[0]) {
+		walls_load(server);
+	}
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, server->width, server->height, &cr);
+	double r = ((server->accent >> 16) & 0xff) / 255.0;
+	double g = ((server->accent >> 8) & 0xff) / 255.0;
+	double b = (server->accent & 0xff) / 255.0;
+	cairo_pattern_t *fade = cairo_pattern_create_linear(0, 0, 0, server->height);
+	cairo_pattern_add_color_stop_rgb(fade, 0.0, 0, 0, 0);
+	cairo_pattern_add_color_stop_rgb(fade, 0.25, 0, 0, 0);
+	cairo_pattern_add_color_stop_rgb(fade, 1.0, r * 0.5, g * 0.5, b * 0.5);
+	cairo_set_source(cr, fade);
+	cairo_paint(cr);
+	cairo_pattern_destroy(fade);
+	if (server->lock_wall) {
+		cairo_save(cr);
+		cairo_identity_matrix(cr);
+		cairo_set_source_surface(cr, server->lock_wall, 0, 0);
+		cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_BEST);
+		cairo_paint(cr);
+		cairo_restore(cr);
+	}
+	cairo_pattern_t *shade = cairo_pattern_create_linear(0, 0, 0, server->height);
+	cairo_pattern_add_color_stop_rgba(shade, 0.84, 0, 0, 0, 0.0);
+	cairo_pattern_add_color_stop_rgba(shade, 1.00, 0, 0, 0, 0.22);
+	cairo_set_source(cr, shade);
+	cairo_paint(cr);
+	cairo_pattern_destroy(shade);
+	double ty = server->height * 0.916 - 20.0;
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.50);
+	draw_text(cr, "slide down to power off", FONT_SEMIBOLD, 22.5, 0, ty + 1.0,
+		server->width, 40, true);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	draw_text(cr, "slide down to power off", FONT_SEMIBOLD, 22.5, 0, ty,
+		server->width, 40, true);
+	double cx = server->width / 2.0, cy = server->height * 0.958;
+	cairo_set_source_rgba(cr, 0, 0, 0, 0.45);
+	cairo_move_to(cr, cx - 8.0, cy - 3.75);
+	cairo_line_to(cr, cx + 8.0, cy - 3.75);
+	cairo_line_to(cr, cx, cy + 5.75);
+	cairo_close_path(cr);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	cairo_move_to(cr, cx - 8.0, cy - 4.75);
+	cairo_line_to(cr, cx + 8.0, cy - 4.75);
+	cairo_line_to(cr, cx, cy + 4.75);
+	cairo_close_path(cr);
+	cairo_fill(cr);
+	zt_buffer_show(server, &server->poweroff_layer, buffer, cr, server->width, server->height);
+}
+
+static void draw_poweroff_goodbye(struct zt_server *server) {
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, server->width, server->height, &cr);
+	cairo_set_source_rgb(cr, 1, 1, 1);
+	draw_text(cr, "goodbye", FONT_SEMILIGHT, 29.8, 0, 0, server->width, server->height, true);
+	zt_buffer_show(server, &server->poweroff_goodbye_layer, buffer, cr, server->width, server->height);
+}
+
+static void poweroff_timers_off(struct zt_server *server) {
+	if (server->poweroff_cancel_timer) wl_event_source_timer_update(server->poweroff_cancel_timer, 0);
+	if (server->poweroff_exec_timer) wl_event_source_timer_update(server->poweroff_exec_timer, 0);
+	if (server->poweroff_bounce_timer) wl_event_source_timer_update(server->poweroff_bounce_timer, 0);
+}
+
+static void poweroff_open(struct zt_server *server) {
+	if (server->poweroff_state != PO_OFF || !server->width) return;
+	draw_poweroff_curtain(server);
+	if (!server->poweroff_goodbye_layer.tex) draw_poweroff_goodbye(server);
+	server->poweroff_state = PO_OPEN;
+	server->poweroff_preview = false;
+	server->poweroff_dragging = false;
+	server->poweroff_y = (float)-server->height;
+	server->poweroff_bg_alpha = 0.0f;
+	server->poweroff_curtain_alpha = 1.0f;
+	server->poweroff_goodbye_alpha = 0.0f;
+	server->poweroff_bounce_start = 0;
+	server->poweroff_bounce_dy = 0.0f;
+	hap(server, HAP_CLICK, HG_SYSTEM);
+	animate_wplog(server, &server->poweroff_y, PO_REST(server), 340, 0, 7.0f);
+	animate(server, &server->poweroff_bg_alpha, 0.55f, 240, 0, false);
+	if (server->poweroff_bounce_timer) wl_event_source_timer_update(server->poweroff_bounce_timer, 950);
+	if (server->poweroff_cancel_timer) wl_event_source_timer_update(server->poweroff_cancel_timer, 15000);
+	activity(server);
+	damage(server);
+}
+
+static void poweroff_dismiss(struct zt_server *server) {
+	poweroff_timers_off(server);
+	if (server->power_hard_timer) wl_event_source_timer_update(server->power_hard_timer, 0);
+	server->poweroff_bounce_start = 0;
+	server->poweroff_bounce_dy = 0.0f;
+	if (server->poweroff_state == PO_OPEN ||
+			((server->poweroff_state == PO_SLIDING_OUT || server->poweroff_state == PO_GOODBYE) &&
+			server->poweroff_preview)) {
+		server->poweroff_state = PO_DISMISSING;
+		server->poweroff_preview = false;
+		server->poweroff_dragging = false;
+		animate_wplog(server, &server->poweroff_y, (float)-server->height, 260, 0, 8.0f);
+		animate(server, &server->poweroff_bg_alpha, 0.0f, 220, 0, false);
+		animate(server, &server->poweroff_goodbye_alpha, 0.0f, 160, 0, false);
+		animate(server, &server->poweroff_curtain_alpha, 1.0f, 160, 0, false);
+		damage(server);
+	}
+}
+
+static void poweroff_commit(struct zt_server *server, bool preview) {
+	if (!server->width) return;
+	poweroff_timers_off(server);
+	if (server->power_hard_timer) wl_event_source_timer_update(server->power_hard_timer, 0);
+	if (server->poweroff_state == PO_OFF) {
+		draw_poweroff_curtain(server);
+		server->poweroff_y = PO_REST(server);
+	}
+	if (!server->poweroff_goodbye_layer.tex) draw_poweroff_goodbye(server);
+	server->poweroff_y += server->poweroff_bounce_dy;
+	if (server->poweroff_y > 0.0f) server->poweroff_y = 0.0f;
+	server->poweroff_bounce_start = 0;
+	server->poweroff_bounce_dy = 0.0f;
+	server->poweroff_state = PO_SLIDING_OUT;
+	server->poweroff_preview = preview;
+	server->poweroff_dragging = false;
+	server->poweroff_curtain_alpha = 1.0f;
+	server->poweroff_goodbye_alpha = 0.0f;
+	hap(server, HAP_CLICK, HG_SYSTEM);
+	if (server->poweroff_y < -0.5f) {
+		animate_wplog(server, &server->poweroff_y, 0.0f, 200, 0, 7.0f);
+	} else {
+		server->poweroff_y = 0.0f;
+	}
+	damage(server);
+}
+
+static int poweroff_bounce_fired(void *data) {
+	struct zt_server *server = data;
+	if (server->poweroff_state == PO_OPEN && !server->poweroff_dragging &&
+			!animating(server, &server->poweroff_y)) {
+		server->poweroff_bounce_start = now_ms();
+		damage(server);
+	}
+	return 0;
+}
+
+static void poweroff_bounce_update(struct zt_server *server, uint32_t now) {
+	if (server->poweroff_state != PO_OPEN || server->poweroff_dragging ||
+			animating(server, &server->poweroff_y)) {
+		server->poweroff_bounce_dy = 0.0f;
+		server->poweroff_bounce_start = 0;
+		return;
+	}
+	if (!server->poweroff_bounce_start) return;
+	float el = (float)(now - server->poweroff_bounce_start);
+	float dy = 0.0f;
+	if (el < 220.0f) {
+		float t = el / 220.0f;
+		dy = 16.0f * (0.5f - 0.5f * cosf(t * (float)M_PI));
+	} else if (el < 440.0f) {
+		float t = (el - 220.0f) / 220.0f;
+		dy = 16.0f * (0.5f + 0.5f * cosf(t * (float)M_PI));
+	} else if (el < 700.0f) {
+		float t = (el - 440.0f) / 260.0f;
+		dy = 5.5f * sinf(t * (float)M_PI);
+	} else {
+		server->poweroff_bounce_dy = 0.0f;
+		server->poweroff_bounce_start = 0;
+		if (server->poweroff_bounce_timer) wl_event_source_timer_update(server->poweroff_bounce_timer, 1500);
+		return;
+	}
+	server->poweroff_bounce_dy = dy;
+	damage(server);
+}
+
+static int poweroff_cancel_fired(void *data) {
+	poweroff_dismiss(data);
+	return 0;
+}
+
+static int poweroff_exec_fired(void *data) {
+	wlr_log(WLR_INFO, "poweroff: slid down, shutting down");
+	run_detached("sudo", "-n", "systemctl", "poweroff");
+	return 0;
+}
+
+static int power_hard_fired(void *data) {
+	struct zt_server *server = data;
+	if (server->power_down && server->poweroff_state == PO_OPEN) poweroff_commit(server, false);
+	return 0;
+}
+
+static int power_shutdown_fired(void *data) {
+	struct zt_server *server = data;
+	if (server->power_down && server->poweroff_state == PO_OFF) {
+		server->power_skip_lock = true;
+		wlr_log(WLR_INFO, "power key held: slide down to power off");
+		poweroff_open(server);
+		if (server->power_hard_timer) wl_event_source_timer_update(server->power_hard_timer, 5300);
+	}
+	return 0;
+}
+
 /* Switch the display itself off or on. Off, nothing is drawn and no frames
  * are scheduled; the power key brings it back. */
 static void screen_set(struct zt_server *server, bool on) {
@@ -15380,6 +15601,7 @@ static void screen_set(struct zt_server *server, bool on) {
 		return;
 	}
 	if (!on && server->auth_active) auth_finish(server);
+	if (!on && server->poweroff_state == PO_OPEN) poweroff_dismiss(server);
 	bool demoloop = demoloop_active();
 	/* Freeze completes before the display-off transition can let zrn-sleepd
 	 * enter SoC sleep. The configured keep_awake list is honored by the helper. */
@@ -15599,6 +15821,9 @@ static bool waydroid_keeps_screen_on(struct zt_server *server) {
 
 static int idle_fired(void *data) {
 	struct zt_server *server = data;
+	if (server->poweroff_state != PO_OFF) {
+		return 0;
+	}
 	if (server->screen_timeout > 0) {
 		if (server->prox_blank) {	/* at the ear: no lock in the middle of a call */
 			wl_event_source_timer_update(server->idle_timer, 15000);
@@ -16626,6 +16851,25 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	if (server->show_touches) {
 		damage(server);
 	}
+	if (server->poweroff_state == PO_OPEN) {
+		p->role = ROLE_POWEROFF;
+		anim_stop(server, &server->poweroff_y);
+		server->poweroff_y += server->poweroff_bounce_dy;
+		server->poweroff_bounce_dy = 0.0f;
+		server->poweroff_bounce_start = 0;
+		if (server->poweroff_bounce_timer) wl_event_source_timer_update(server->poweroff_bounce_timer, 0);
+		p->scroll0 = server->poweroff_y;
+		p->ly = py;
+		p->t_last = time;
+		p->vy = 0;
+		server->poweroff_dragging = true;
+		if (server->poweroff_cancel_timer) wl_event_source_timer_update(server->poweroff_cancel_timer, 0);
+		return;
+	}
+	if (server->poweroff_state != PO_OFF) {
+		p->role = ROLE_NONE;
+		return;
+	}
 	if (server->rot_phase != ROT_IDLE) {
 		p->role = ROLE_NONE;	/* the screen is turning: nothing is where it looks */
 		return;
@@ -17169,6 +17413,19 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 		server->drag_until = now_ms() + 100;
 	}
 	switch (p->role) {
+	case ROLE_POWEROFF: {
+		float dt = (float)(int32_t)(time - p->t_last);
+		if (dt > 0) {
+			float keep = dt > 50 ? 0.0f : 0.45f;
+			p->vy = p->vy * keep + (float)(py - p->ly) / dt * (1 - keep);
+			p->ly = py;
+			p->t_last = time;
+		}
+		float ny = (float)(p->scroll0 + (py - p->py0));
+		server->poweroff_y = ny < (float)-server->height ? (float)-server->height : ny > 0.0f ? 0.0f : ny;
+		damage(server);
+		break;
+	}
 	case ROLE_DESK_DIV:
 		desk_touch_update(server, p, x, y, time);
 		break;
@@ -17517,6 +17774,31 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		return;
 	}
 	switch (p->role) {
+	case ROLE_POWEROFF: {
+		if (server->poweroff_state != PO_OPEN) break;
+		float rest = PO_REST(server), h = (float)server->height;
+		double dy = p->py - p->py0;
+		bool rested = (int32_t)(time - p->t_last) > 90;
+		float vy = rested || cancelled ? 0.0f : p->vy;
+		server->poweroff_dragging = false;
+		if (!cancelled && (server->poweroff_y >= rest + h * 0.22f || server->poweroff_y >= -20.0f || (vy > 0.55f && dy > 36.0))) {
+			poweroff_commit(server, false);
+		} else if (!cancelled && (server->poweroff_y <= rest - h * 0.15f || (vy < -0.45f && dy < -30.0))) {
+			poweroff_dismiss(server);
+		} else if (!p->moved) {
+			server->poweroff_y = rest;
+			server->poweroff_bounce_start = now_ms();
+			if (server->poweroff_bounce_timer) wl_event_source_timer_update(server->poweroff_bounce_timer, 0);
+			if (server->poweroff_cancel_timer) wl_event_source_timer_update(server->poweroff_cancel_timer, 15000);
+			damage(server);
+		} else {
+			animate_wplog(server, &server->poweroff_y, rest, 260, 0, 8.0f);
+			if (server->poweroff_bounce_timer) wl_event_source_timer_update(server->poweroff_bounce_timer, 900);
+			if (server->poweroff_cancel_timer) wl_event_source_timer_update(server->poweroff_cancel_timer, 15000);
+			damage(server);
+		}
+		break;
+	}
 	case ROLE_DESK_DIV:
 		desk_touch_end(server, p, time);
 		break;
@@ -19373,6 +19655,14 @@ static void ctl_command(struct zt_server *server, char *line) {
 				server->orient_sensor);
 			damage(server);
 		}
+	} else if (strcmp(line, "poweroff_open") == 0) {
+		poweroff_open(server);
+	} else if (strcmp(line, "poweroff_dismiss") == 0) {
+		poweroff_dismiss(server);
+	} else if (strcmp(line, "poweroff_goodbye_preview") == 0) {
+		poweroff_commit(server, true);
+	} else if (strcmp(line, "poweroff_bounce_now") == 0) {
+		poweroff_bounce_fired(server);
 	} else if (strncmp(line, "state", 5) == 0) {
 		int mapped = 0;
 		struct zt_toplevel *tl;
@@ -19570,16 +19860,39 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		return;
 	}
 	if (event->keycode == KEY_POWER) {
-		/* the power key sleeps and wakes the screen, and goes no further */
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+			if ((server->poweroff_state == PO_SLIDING_OUT || server->poweroff_state == PO_GOODBYE) &&
+					!server->poweroff_preview) {
+				return;
+			}
+			if (server->poweroff_state == PO_OPEN) {
+				server->power_down = true;
+				server->power_skip_lock = true;
+				poweroff_dismiss(server);
+				return;
+			}
 			/* blank at the ear: the screen goes off properly (the display
 			 * is already dark; screen_set does the rest) */
 			server->prox_blank = false;
 			server->prox_guard_until = 0;
-			screen_set(server, !server->screen_on);
-			if (server->screen_on) {
+			server->power_down = true;
+			server->power_skip_lock = false;
+			if (!server->screen_on) {
+				server->power_skip_lock = true;
+				screen_set(server, true);
 				activity(server);
 			}
+			if (server->power_shutdown_timer) {
+				wl_event_source_timer_update(server->power_shutdown_timer, 1200);
+			}
+		} else {
+			if (server->power_shutdown_timer) wl_event_source_timer_update(server->power_shutdown_timer, 0);
+			if (server->power_hard_timer) wl_event_source_timer_update(server->power_hard_timer, 0);
+			if (!server->power_skip_lock && server->screen_on) {
+				screen_set(server, false);
+			}
+			server->power_down = false;
+			server->power_skip_lock = false;
 		}
 		return;
 	}
@@ -19612,6 +19925,12 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	if (g_tm.open && (nav == NAV_BACK || event->keycode == KEY_ESC)) {
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 			tm_close(server);	/* back leaves the touch map */
+		}
+		return;
+	}
+	if (server->poweroff_state != PO_OFF && nav >= 0) {
+		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED && server->poweroff_state == PO_OPEN) {
+			poweroff_dismiss(server);
 		}
 		return;
 	}
@@ -23736,7 +24055,9 @@ static void render_frame(struct zt_server *server) {
 		scan.sig[1] ^= frost_frame * 2654435761u;
 		frost_prepare(server, output, fbo, &scan, frosted);
 	}
-	boot_logo_draw(server, now);
+	if (server->poweroff_state == PO_OFF) {
+		boot_logo_draw(server, now);
+	}
 	bool retro_home = (retro_home_shown(server) && !lock_shown) ||
 		(retro_on(server) && server->locked);	/* it has its own status column, as its lock has */
 	if (!retro_home) {
@@ -23996,6 +24317,46 @@ static void render_frame(struct zt_server *server) {
 		layer_draw(server, &server->dialog_layer, area_x(server), server->dialog_y, 1.0f);
 	}
 	view_end(server);
+	poweroff_bounce_update(server, now);
+	if (server->poweroff_state == PO_SLIDING_OUT && !animating(server, &server->poweroff_y) &&
+			server->poweroff_y >= -0.5f) {
+		server->poweroff_state = PO_GOODBYE;
+		server->poweroff_y = 0.0f;
+		server->poweroff_bg_alpha = 1.0f;
+		animate(server, &server->poweroff_curtain_alpha, 0.0f, 220, 220, false);
+		animate(server, &server->poweroff_goodbye_alpha, 1.0f, 220, 260, false);
+		if (!server->poweroff_preview) {
+			run_detached("sudo", "-n", "/usr/local/bin/ztos-splash", "--goodbye");
+			if (server->poweroff_exec_timer) wl_event_source_timer_update(server->poweroff_exec_timer, 1350);
+		}
+	}
+	if (server->poweroff_state == PO_DISMISSING && !animating(server, &server->poweroff_y) &&
+			!animating(server, &server->poweroff_bg_alpha) && server->poweroff_bg_alpha <= 0.005f) {
+		server->poweroff_state = PO_OFF;
+		server->poweroff_curtain_alpha = 1.0f;
+	}
+	if (server->poweroff_state != PO_OFF) {
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_DEPTH_TEST);
+		glEnable(GL_BLEND);
+		glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+		server->alpha_mul = 1.0f;
+		server->quad_reveal = 1.0f;
+		server->quad_key[3] = 0.0f;
+		float m[16];
+		mat_identity(m);
+		mat_scale(m, server->width, server->height);
+		quad(server, GL_TEXTURE_2D, server->black_tex, m, server->poweroff_bg_alpha, false, false, 1.0f, 1.0f);
+		if (server->poweroff_layer.tex && server->poweroff_curtain_alpha > 0.005f) {
+			float draw_y = roundf((server->poweroff_y + server->poweroff_bounce_dy) * server->scale) / server->scale;
+			layer_draw(server, &server->poweroff_layer, 0, draw_y, server->poweroff_curtain_alpha);
+		}
+		if (server->poweroff_state == PO_GOODBYE && server->poweroff_goodbye_alpha > 0.005f &&
+				server->poweroff_goodbye_layer.tex) {
+			layer_draw(server, &server->poweroff_goodbye_layer, 0, 0.0f,
+				server->poweroff_goodbye_alpha);
+		}
+	}
 	touches_draw(server);	/* the touch map, or show_touches' dots: over everything */
 	/* the colour temperature and the software brightness are not drawn here:
 	 * every quad is multiplied by them as it is drawn (frame_tint) */
@@ -24085,6 +24446,9 @@ static void render_frame(struct zt_server *server) {
 	}
 	if (server->sweeping) {
 		server->sweeping = false;	/* set again by the next frame's tiles if still so */
+		damage(server);
+	}
+	if (server->poweroff_bounce_start) {
 		damage(server);
 	}
 	clock_gettime(CLOCK_MONOTONIC, &t3);
@@ -24936,6 +25300,11 @@ int main(int argc, char *argv[]) {
 	server.key_repeat_timer = wl_event_loop_add_timer(server.loop, key_repeat_fired, &server);
 	server.repeat_index = -1;
 	server.idle_timer = wl_event_loop_add_timer(server.loop, idle_fired, &server);
+	server.power_shutdown_timer = wl_event_loop_add_timer(server.loop, power_shutdown_fired, &server);
+	server.poweroff_cancel_timer = wl_event_loop_add_timer(server.loop, poweroff_cancel_fired, &server);
+	server.poweroff_exec_timer = wl_event_loop_add_timer(server.loop, poweroff_exec_fired, &server);
+	server.power_hard_timer = wl_event_loop_add_timer(server.loop, power_hard_fired, &server);
+	server.poweroff_bounce_timer = wl_event_loop_add_timer(server.loop, poweroff_bounce_fired, &server);
 	uevent_init(&server);
 	wl_event_loop_add_signal(server.loop, SIGHUP, reload, &server);
 	server.launch_timer = wl_event_loop_add_timer(server.loop, launch_timed_out, &server);
