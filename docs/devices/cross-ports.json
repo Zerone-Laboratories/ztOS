@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-14T19:19:04+00:00",
- "pmaports": "934e445a719c210094b1327f3111d093580c8e43",
+ "generated": "2026-12-24T10:25:27+00:00",
+ "pmaports": "bdab04d07fdc574fcf3a05d93cc65474fb1a8ecd",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -643,22 +643,6 @@
    "warnings": []
   },
   {
-   "codename": "xiaomi-ginkgo",
-   "name": "Xiaomi Redmi Note 8",
-   "manufacturer": "Xiaomi",
-   "year": "2019",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sm6125",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-nura-qcom-sm61x5",
-   "screen": "",
-   "warnings": []
-  },
-  {
    "codename": "xiaomi-jasmine_sprout",
    "name": "Xiaomi Mi A2",
    "manufacturer": "Xiaomi",
@@ -687,22 +671,6 @@
    "archived": false,
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm660",
-   "screen": "",
-   "warnings": []
-  },
-  {
-   "codename": "xiaomi-laurel",
-   "name": "Xiaomi Mi A3",
-   "manufacturer": "Xiaomi",
-   "year": "2019",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sm6125",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-nura-qcom-sm61x5",
    "screen": "",
    "warnings": []
   },
@@ -832,22 +800,6 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm660",
    "screen": "1080x2160",
-   "warnings": []
-  },
-  {
-   "codename": "xiaomi-willow",
-   "name": "Xiaomi Redmi Note 8T",
-   "manufacturer": "Xiaomi",
-   "year": "2019",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sm6125",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-nura-qcom-sm61x5",
-   "screen": "",
    "warnings": []
   },
   {
