@@ -1,0 +1,298 @@
+name: Build Signed Update Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag (leave empty to use v$(cat VERSION))"
+        required: false
+        default: ""
+      channel:
+        description: "Update channel name"
+        required: false
+        default: "stable"
+      min_version:
+        description: "Minimum installed version allowed to apply this release (optional)"
+        required: false
+        default: ""
+      notes:
+        description: "Release notes shown in the Updates app (optional)"
+        required: false
+        default: ""
+      signing_key:
+        description: "Trusted minisign SECRET key (raw or base64). Prefer repository secret MINISIGN_SECRET_KEY."
+        required: false
+        default: ""
+      trusted_public_key:
+        description: "Expected minisign PUBLIC key (optional; derived from signing key when empty)"
+        required: false
+        default: ""
+permissions:
+  contents: write
+
+env:
+  KERNEL_VERSION: "7.1.0-zboot"
+  TARGET_CODENAME: "samsung-starlte"
+  TARGET_BUILD: "starlte"
+
+jobs:
+  signed-release:
+    name: Build and sign starlte update release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison dosfstools e2fsprogs flex libarchive-tools libelf-dev \
+            libssl-dev mtools qemu-user-static binfmt-support util-linux \
+            xz-utils zstd curl python3
+          # minisign 0.12 (Ubuntu) cannot verify newer minisign2 keys; install 2.0.1.
+          curl -fsSL -o /tmp/minisign.tar.gz \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  /tmp/minisign.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/minisign.tar.gz -C /tmp
+          sudo install -m755 /tmp/minisign-linux/x86_64/minisign /usr/local/bin/minisign
+          minisign -v
+
+      - name: Configure namespaces and QEMU user binfmt
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo mount --make-rprivate /
+          sudo usermod --add-subuids 100000-165535 runner || true
+          sudo usermod --add-subgids 100000-165535 runner || true
+          sudo systemctl restart systemd-binfmt.service || true
+          cat /proc/sys/fs/binfmt_misc/qemu-aarch64 || true
+
+      - name: Prepare trusted signing key
+        env:
+          SECRET_SIGNING_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          INPUT_SIGNING_KEY: ${{ github.event.inputs.signing_key }}
+          INPUT_PUBLIC_KEY: ${{ github.event.inputs.trusted_public_key }}
+        run: |
+          set -euo pipefail
+          key="${SECRET_SIGNING_KEY:-$INPUT_SIGNING_KEY}"
+          if [ -z "$key" ]; then
+            echo "::error::Provide the minisign secret key via the MINISIGN_SECRET_KEY repository secret or the signing_key workflow input."
+            exit 1
+          fi
+          keyfile="$RUNNER_TEMP/minisign.key"
+          if printf '%s' "$key" | head -c 4096 | grep -q 'untrusted comment:'; then
+            printf '%s\n' "$key" > "$keyfile"
+          else
+            printf '%s' "$key" | tr -d '\r\n ' | base64 -d > "$keyfile"
+          fi
+          chmod 600 "$keyfile"
+          derived="$RUNNER_TEMP/derived.pub"
+          minisign -R -s "$keyfile" -p "$derived" >/dev/null
+          if [ -n "$INPUT_PUBLIC_KEY" ]; then
+            printf '%s\n' "$INPUT_PUBLIC_KEY" > "$RUNNER_TEMP/trusted.pub"
+            body_derived=$(tail -n 1 "$derived")
+            body_input=$(tail -n 1 "$RUNNER_TEMP/trusted.pub")
+            if [ "$body_derived" != "$body_input" ]; then
+              echo "::error::trusted_public_key does not match the supplied signing key."
+              exit 1
+            fi
+          else
+            cp "$derived" "$RUNNER_TEMP/trusted.pub"
+          fi
+          echo "MINISIGN_KEY=$keyfile" >> "$GITHUB_ENV"
+          echo "MINISIGN_PUB=$RUNNER_TEMP/trusted.pub" >> "$GITHUB_ENV"
+          echo "Signing key prepared (public key identity: $(head -n 1 "$RUNNER_TEMP/trusted.pub"))"
+
+      - name: Security gates and unit tests
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 bigos/tools/verify_floors.py
+          python3 bigos/tools/audit_credentials.py
+          python3 bigos/tools/gates.py device
+          python3 bigos/tools/gates.py profile --profile prod
+
+      - name: Resolve release metadata
+        id: vars
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag_name }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
+          INPUT_MIN_VERSION: ${{ github.event.inputs.min_version }}
+          INPUT_NOTES: ${{ github.event.inputs.notes }}
+        run: |
+          set -euo pipefail
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v$VERSION"
+          fi
+          CHANNEL="${INPUT_CHANNEL:-stable}"
+          if [ -n "$INPUT_NOTES" ]; then
+            printf '%s\n' "$INPUT_NOTES" > release-notes.txt
+          else
+            printf 'bigOS %s signed update release for %s.\n' "$VERSION" "$TARGET_CODENAME" > release-notes.txt
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
+          echo "min_version=${INPUT_MIN_VERSION:-}" >> "$GITHUB_OUTPUT"
+
+      - name: Build bigOS for Samsung Galaxy S9 (starlte, prod)
+        run: |
+          sudo python3 installer/ztos build --target starlte --profile=prod \
+            --user bigos --hostname bigos --timezone UTC
+
+      - name: Assemble release assets and kernel-modules package
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          if [ -f prebuilts/boot/ztos-starlte-boot.img ]; then
+            cp prebuilts/boot/ztos-starlte-boot.img release-assets/ztos-starlte-boot.img
+          elif [ -f out/ztos-boot.img ]; then
+            cp out/ztos-boot.img release-assets/ztos-starlte-boot.img
+          else
+            echo "::error::no boot image found (prebuilts/boot/ztos-starlte-boot.img or out/ztos-boot.img)"
+            exit 1
+          fi
+
+          echo "Packaging root filesystem..."
+          sudo zstd -T0 -15 build/ztos/starlte/root.img -o release-assets/ztos-starlte-root.img.zst
+          sudo chown runner:runner release-assets/ztos-starlte-root.img.zst
+
+          echo "Packaging kernel modules (${KERNEL_VERSION})..."
+          MODSRC="build/ztos/starlte/root/usr/lib/modules/${KERNEL_VERSION}/extra"
+          if [ ! -d "$MODSRC" ] || ! compgen -G "$MODSRC/*.ko" >/dev/null; then
+            echo "::error::no kernel modules found at $MODSRC"
+            exit 1
+          fi
+          PKGDIR="$RUNNER_TEMP/bigos-kernel-modules"
+          rm -rf "$PKGDIR"
+          mkdir -p "$PKGDIR/usr/lib/modules/${KERNEL_VERSION}/extra"
+          cp -a "$MODSRC"/*.ko "$PKGDIR/usr/lib/modules/${KERNEL_VERSION}/extra/"
+          PKG_LOWER=$(printf '%s' "$VERSION" | tr 'A-Z' 'a-z' | sed -E 's/[^a-z0-9._+]/./g')
+          PKG_FULL="7.1.0.zboot.${PKG_LOWER}-1"
+          PKG_FILE="bigos-kernel-modules-${PKG_FULL}-aarch64.pkg.tar.zst"
+          INSTALLED_SIZE=$(du -sb "$PKGDIR/usr" | cut -f1)
+          cat > "$PKGDIR/.PKGINFO" <<PKGINFO
+          pkgname = bigos-kernel-modules
+          pkgbase = bigos-kernel-modules
+          pkgver = ${PKG_FULL}
+          pkgdesc = bigOS out-of-tree kernel modules for starlte (${KERNEL_VERSION})
+          url = https://github.com/${GITHUB_REPOSITORY}
+          builddate = $(date +%s)
+          packager = bigOS CI <noreply@users.noreply.github.com>
+          size = ${INSTALLED_SIZE}
+          arch = aarch64
+          license = GPL-2.0-only
+          PKGINFO
+          sed -i 's/^          //' "$PKGDIR/.PKGINFO"
+          (cd "$PKGDIR" && tar --owner=0 --group=0 --numeric-owner -cf - .PKGINFO usr | zstd -T0 -15 -q -o "$GITHUB_WORKSPACE/release-assets/$PKG_FILE")
+          ls -lh release-assets
+
+      - name: Generate signed update manifest
+        env:
+          VERSION: ${{ steps.vars.outputs.version }}
+          TAG: ${{ steps.vars.outputs.tag }}
+          CHANNEL: ${{ steps.vars.outputs.channel }}
+          MIN_VERSION: ${{ steps.vars.outputs.min_version }}
+        run: |
+          set -euo pipefail
+          PKG_FILE=$(ls release-assets/bigos-kernel-modules-*.pkg.tar.zst | head -1)
+          cp "$MINISIGN_PUB" release-assets/bigos-update-signing.pub
+          python3 scripts/release/make-update-release.py \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --target "$TARGET_CODENAME" \
+            --tag "$TAG" \
+            --repository "$GITHUB_REPOSITORY" \
+            --min-version "$MIN_VERSION" \
+            --notes-file release-notes.txt \
+            --artifact "package:bigos-kernel-modules:$PKG_FILE" \
+            --artifact "boot:ztos-starlte-boot:release-assets/ztos-starlte-boot.img" \
+            --manifest-name "bigos-update-${TARGET_CODENAME}.json" \
+            --out-dir release-assets \
+            --signing-key "$MINISIGN_KEY" \
+            --public-key "$MINISIGN_PUB" \
+            --minisign minisign
+
+      - name: Sign remaining release files and verify every signature
+        run: |
+          set -euo pipefail
+          for f in release-assets/*; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.minisig|*/SHA256SUMS.txt) continue ;;
+            esac
+            if [ ! -f "$f.minisig" ]; then
+              minisign -S -W -s "$MINISIGN_KEY" -m "$f" -x "$f.minisig"
+            fi
+          done
+          (cd release-assets && find . -maxdepth 1 -type f \
+            ! -name 'SHA256SUMS.txt' ! -name 'SHA256SUMS.txt.minisig' -printf '%f\n' \
+            | sort | xargs sha256sum > SHA256SUMS.txt)
+          minisign -S -W -s "$MINISIGN_KEY" -m release-assets/SHA256SUMS.txt \
+            -x release-assets/SHA256SUMS.txt.minisig
+          for sig in release-assets/*.minisig; do
+            file="${sig%.minisig}"
+            minisign -V -q -m "$file" -p "$MINISIGN_PUB"
+          done
+          echo "All release signatures verified with $(head -n 1 "$MINISIGN_PUB")."
+          ls -lh release-assets
+
+      - name: Create release tag if needed
+        env:
+          TAG: ${{ steps.vars.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            git tag -a "$TAG" -m "bigOS $TAG" "$GITHUB_SHA"
+            git push origin "$TAG"
+          fi
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.vars.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: bigOS ${{ steps.vars.outputs.tag }}
+          prerelease: ${{ steps.vars.outputs.channel != 'stable' }}
+          body: |
+            ## bigOS ${{ steps.vars.outputs.tag }}
+
+            Signed development update release for **${{ env.TARGET_CODENAME }}** (`${{ steps.vars.outputs.channel }}` channel).
+
+            ### Release notes
+            ${{ github.event.inputs.notes }}
+
+            ### Signed update channel
+            - Manifest: `bigos-update-${{ env.TARGET_CODENAME }}.json`
+            - Manifest signature: `bigos-update-${{ env.TARGET_CODENAME }}.json.minisig`
+            - Signing public key: `bigos-update-signing.pub`
+            - Verify: `minisign -Vm bigos-update-${{ env.TARGET_CODENAME }}.json -p bigos-update-signing.pub`
+
+            Point `/etc/bigos/update.conf` at the manifest URL and place the public key in
+            `/etc/bigos/update-keys/`. Kernel driver modules travel in the signed
+            `bigos-kernel-modules-*.pkg.tar.zst` package artifact; the boot image is
+            applied as a separate signed boot artifact and requires a restart.
+
+            ### Assets
+            - Full signed root filesystem archive (`ztos-starlte-root.img.zst`)
+            - Signed boot image (`ztos-starlte-boot.img`)
+            - Signed kernel-modules Arch package (`bigos-kernel-modules-*.pkg.tar.zst`)
+            - Signed update manifest, signatures and `SHA256SUMS.txt`
+          files: release-assets/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Remove temporary signing key
+        if: always()
+        run: |
+          rm -f "${MINISIGN_KEY:-}" "${MINISIGN_PUB:-}" "$RUNNER_TEMP/derived.pub" "$RUNNER_TEMP/trusted.pub" || true
