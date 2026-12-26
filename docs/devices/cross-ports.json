@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-24T10:25:27+00:00",
- "pmaports": "bdab04d07fdc574fcf3a05d93cc65474fb1a8ecd",
+ "generated": "2026-12-26T10:01:40+00:00",
+ "pmaports": "011f6d547a463880d6c138a997e7f212350485fa",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -48,86 +48,6 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm670",
    "screen": "1080x2220",
-   "warnings": []
-  },
-  {
-   "codename": "oneplus-enchilada",
-   "name": "OnePlus 6",
-   "manufacturer": "OnePlus",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "community",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2280",
-   "warnings": []
-  },
-  {
-   "codename": "oneplus-fajita",
-   "name": "OnePlus 6T",
-   "manufacturer": "OnePlus",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "community",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2340",
-   "warnings": []
-  },
-  {
-   "codename": "samsung-starqltechn",
-   "name": "Samsung Galaxy S9",
-   "manufacturer": "Samsung",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "community",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "2960x1440",
-   "warnings": []
-  },
-  {
-   "codename": "shift-axolotl",
-   "name": "SHIFT6mq",
-   "manufacturer": "SHIFT",
-   "year": "2020",
-   "chassis": "handset",
-   "category": "community",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2160",
-   "warnings": []
-  },
-  {
-   "codename": "xiaomi-beryllium",
-   "name": "Xiaomi Poco F1",
-   "manufacturer": "Xiaomi",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "community",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2246",
    "warnings": []
   },
   {
@@ -243,22 +163,6 @@
    "warnings": []
   },
   {
-   "codename": "google-blueline",
-   "name": "Google Pixel 3",
-   "manufacturer": "Google",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2160",
-   "warnings": []
-  },
-  {
    "codename": "google-flame",
    "name": "Google Pixel 4",
    "manufacturer": "Google",
@@ -320,38 +224,6 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-msm8953",
    "screen": "",
-   "warnings": []
-  },
-  {
-   "codename": "lg-judyln",
-   "name": "LG G7 ThinQ",
-   "manufacturer": "LG",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1440x3120",
-   "warnings": []
-  },
-  {
-   "codename": "lg-judyp",
-   "name": "LG V35 ThinQ",
-   "manufacturer": "LG",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1440x2880",
    "warnings": []
   },
   {
@@ -608,22 +480,6 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sm8250",
    "screen": "1600x2560",
-   "warnings": []
-  },
-  {
-   "codename": "xiaomi-equuleus",
-   "name": "Xiaomi Mi 8 Pro",
-   "manufacturer": "Xiaomi",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2248",
    "warnings": []
   },
   {
@@ -1757,24 +1613,6 @@
    ]
   },
   {
-   "codename": "xiaomi-perseus",
-   "name": "Xiaomi Mi Mix 3",
-   "manufacturer": "Xiaomi",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "archived",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": true,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2340",
-   "warnings": [
-    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
-   ]
-  },
-  {
    "codename": "xiaomi-platina",
    "name": "Xiaomi Mi 8 Lite",
    "manufacturer": "Xiaomi",
@@ -1788,24 +1626,6 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm660",
    "screen": "1080x2280",
-   "warnings": [
-    "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
-   ]
-  },
-  {
-   "codename": "xiaomi-polaris",
-   "name": "Xiaomi Mi Mix2S",
-   "manufacturer": "Xiaomi",
-   "year": "2018",
-   "chassis": "handset",
-   "category": "archived",
-   "soc": "sdm845",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": true,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm845",
-   "screen": "1080x2160",
    "warnings": [
     "postmarketOS no longer maintains this phone's port: it is archived, so it may not build or boot, and it has had no recent testing."
    ]
