@@ -102,7 +102,7 @@ devices/ztdevices: devices/ztdevices.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devices/ztdevices.c $(CORE) $(APP_LIBS)
 
 # File browser: the same ZrnMetroCore pages, tilt and turnstile transitions.
-files/ztfiles: files/ztfiles.c $(CORE_DEPS)
+files/ztfiles: files/ztfiles.c files/fileops.h files/portal.h $(CORE_DEPS)
 	$(APP_BUILD) $(shell pkg-config --cflags gio-2.0) -o $@ files/ztfiles.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs gio-2.0)
 
 # OSIAL Management: ztOSIAL's interfaces, whether they answer, and the device's capabilities
@@ -250,6 +250,9 @@ install: check-arch
 	install -Dm755 files/ztfiles /usr/local/bin/ztfiles
 	install -Dm644 files/ztfiles.desktop /usr/local/share/applications/ztfiles.desktop
 	install -Dm644 files/ztfiles.svg /usr/local/share/icons/hicolor/scalable/apps/ztfiles.svg
+	install -Dm644 files/portal/ztos.portal /usr/share/xdg-desktop-portal/portals/ztos.portal
+	install -Dm644 files/portal/org.freedesktop.impl.portal.desktop.ztos.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ztos.service
+	install -Dm644 files/portal/portals.conf /etc/xdg/xdg-desktop-portal/portals.conf
 	install -Dm755 sound/ztsound /usr/local/bin/ztsound
 	install -Dm644 sound/ztsound.desktop /usr/local/share/applications/ztsound.desktop
 	install -Dm644 sound/ztsound.svg /usr/local/share/icons/hicolor/scalable/apps/ztsound.svg
