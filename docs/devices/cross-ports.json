@@ -1,6 +1,6 @@
 {
- "generated": "2026-12-26T10:01:40+00:00",
- "pmaports": "011f6d547a463880d6c138a997e7f212350485fa",
+ "generated": "2026-12-27T10:18:57+00:00",
+ "pmaports": "86fd37f5fdd1892995514042d45a523c3bb11c00",
  "devices": [
   {
    "codename": "fairphone-fp4",
@@ -48,6 +48,22 @@
    "flash_method": "fastboot",
    "kernel": "linux-postmarketos-qcom-sdm670",
    "screen": "1080x2220",
+   "warnings": []
+  },
+  {
+   "codename": "xiaomi-pyxis",
+   "name": "Xiaomi Mi 9 Lite",
+   "manufacturer": "Xiaomi",
+   "year": "2019",
+   "chassis": "handset",
+   "category": "community",
+   "soc": "sdm710",
+   "gpu_driver": "freedreno",
+   "accelerated": true,
+   "archived": false,
+   "flash_method": "fastboot",
+   "kernel": "linux-postmarketos-qcom-sdm670",
+   "screen": "",
    "warnings": []
   },
   {
@@ -575,22 +591,6 @@
    "archived": false,
    "flash_method": "fastboot",
    "kernel": "linux-xiaomi-pipa",
-   "screen": "",
-   "warnings": []
-  },
-  {
-   "codename": "xiaomi-pyxis",
-   "name": "Xiaomi Mi 9 Lite",
-   "manufacturer": "Xiaomi",
-   "year": "2019",
-   "chassis": "handset",
-   "category": "testing",
-   "soc": "sdm710",
-   "gpu_driver": "freedreno",
-   "accelerated": true,
-   "archived": false,
-   "flash_method": "fastboot",
-   "kernel": "linux-postmarketos-qcom-sdm670",
    "screen": "",
    "warnings": []
   },
