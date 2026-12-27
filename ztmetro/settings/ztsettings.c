@@ -88,9 +88,11 @@ enum page {
 	PAGE_PASSCODE_KEY,	/* the recovery key, shown once */
 	PAGE_TOUCH,	/* touch screen: show touches, the touch map, its dead spots */
 	PAGE_WALLGET,	/* background photos from open collections: wallget.h */
+	PAGE_DROIDLOOM,	/* Droidloom Android runtime on/off, status and restart */
 };
 
 enum action {
+	ACT_DROIDLOOM_TOGGLE = 900, ACT_DROIDLOOM_RESTART,
 	ACT_PC_TOGGLE = 800, ACT_PC_CHANGE, ACT_PC_KEY, ACT_PC_BOX, ACT_PC_SUBMIT, ACT_PC_KIND, ACT_PC_ARCHIVE,
 	ACT_PC_KEY_DONE, ACT_PC_KEY_SAVE,
 	ACT_RINGTONE = 700,
@@ -278,6 +280,15 @@ static struct {
 	bool sleepd_on;		/* the SoC-sleep helper (zrn-sleepd) is switched on */
 	bool wowlan_on;		/* wake Waydroid on a push, to decode the notification */
 	char sleep_status[160];	/* the live line from `zrn-sleepd status` */
+	bool dl_installed;	/* Droidloom runtime or control script is present */
+	bool dl_on;		/* /var/lib/ztos/droidloom.state is not off */
+	bool dl_daemon;		/* droidloomd process alive */
+	bool dl_running;	/* droidloom-wayland process alive */
+	bool dl_busy;		/* toggle/restart command in flight */
+	int dl_want;		/* -1 none, 0 off, 1 on, 2 restart */
+	uint32_t dl_busy_since;
+	char dl_busy_msg[64];
+	char dl_ram[48];
 	bool dev_demo_tiles, dev_slow, dev_touches, dev_lock;
 	bool about_show_repo;
 	int menu_speed_idx;	/* the UI's animation speed: an index into menu_speeds */
@@ -316,6 +327,8 @@ static struct {
 	.perf_profile = 1,
 	.perf_deepsleep = true,
 	.wowlan_on = true,	/* default: a push thaws Android at once (current behaviour) */
+	.dl_on = true,
+	.dl_want = -1,
 	.menu_speed_idx = 1,
 	.tickle = { 2, 1, 3 },
 	.dev_lock = true,
@@ -558,6 +571,131 @@ static void sleep_load(void) {
 			state, why[0] ? ", " : "", why,
 			sleeps[0] ? sleeps : "0",
 			wakes[0] ? ", wakes " : "", wakes);
+}
+
+#define DROIDLOOM_CTL		"/usr/local/bin/zt-droidloom-ctl"
+#define DROIDLOOM_STATE_FILE	"/var/lib/ztos/droidloom.state"
+
+static long proc_rss_kb(const char *pid_str) {
+	char path[96], line[160];
+	snprintf(path, sizeof(path), "/proc/%s/status", pid_str);
+	FILE *f = fopen(path, "r");
+	if (!f) return 0;
+	long kb = 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (strncmp(line, "VmRSS:", 6) == 0) {
+			kb = atol(line + 6);
+			break;
+		}
+	}
+	fclose(f);
+	return kb;
+}
+
+static void droidloom_load(void) {
+	app.dl_installed = access(DROIDLOOM_CTL, X_OK) == 0 ||
+		access("/usr/bin/droidloomctl", X_OK) == 0;
+
+	bool on = true;
+	FILE *sf = fopen(DROIDLOOM_STATE_FILE, "r");
+	if (sf) {
+		char buf[32] = { 0 };
+		if (fgets(buf, sizeof(buf), sf)) {
+			if (strncasecmp(buf, "off", 3) == 0 || buf[0] == '0')
+				on = false;
+		}
+		fclose(sf);
+	}
+	app.dl_on = on;
+
+	bool daemon = false, running = false;
+	long rss_kb = 0;
+	DIR *d = opendir("/proc");
+	if (d) {
+		struct dirent *e;
+		while ((e = readdir(d))) {
+			if (!isdigit((unsigned char)e->d_name[0])) continue;
+			char cpath[96], comm[64] = { 0 };
+			snprintf(cpath, sizeof(cpath), "/proc/%s/comm", e->d_name);
+			FILE *cf = fopen(cpath, "r");
+			if (!cf) continue;
+			if (fgets(comm, sizeof(comm), cf)) comm[strcspn(comm, "\r\n")] = 0;
+			fclose(cf);
+			if (strcmp(comm, "droidloomd") == 0) {
+				daemon = true;
+				rss_kb += proc_rss_kb(e->d_name);
+			} else if (strcmp(comm, "droidloom-wayla") == 0 || strcmp(comm, "droidloom-wayland") == 0) {
+				running = true;
+				rss_kb += proc_rss_kb(e->d_name);
+			}
+		}
+		closedir(d);
+	}
+	app.dl_daemon = daemon;
+	app.dl_running = running;
+	if (rss_kb > 0) snprintf(app.dl_ram, sizeof(app.dl_ram), "%ld MB", (rss_kb + 512) / 1024);
+	else snprintf(app.dl_ram, sizeof(app.dl_ram), "0 MB");
+
+	if (app.dl_busy) {
+		uint32_t elapsed = zmc_now_ms() - app.dl_busy_since;
+		if (elapsed >= 15000 ||
+		    (app.dl_want == 0 && !app.dl_on && !app.dl_daemon && !app.dl_running) ||
+		    (app.dl_want == 1 && app.dl_on && app.dl_daemon) ||
+		    (app.dl_want == 2 && elapsed >= 3000 && app.dl_daemon)) {
+			app.dl_busy = false;
+			app.dl_want = -1;
+			app.dl_busy_msg[0] = 0;
+		}
+	}
+}
+
+static void droidloom_summary(char *out, size_t n) {
+	if (app.dl_busy && app.dl_busy_msg[0]) {
+		snprintf(out, n, "%s", app.dl_busy_msg);
+	} else if (!app.dl_on) {
+		snprintf(out, n, "off, Android apps blocked");
+	} else if (app.dl_running) {
+		snprintf(out, n, "on, running (%s)", app.dl_ram);
+	} else if (app.dl_daemon) {
+		snprintf(out, n, "on, ready (%s)", app.dl_ram);
+	} else {
+		snprintf(out, n, "on, starting");
+	}
+}
+
+static void droidloom_tick(void) {
+	droidloom_load();
+	zmc_redraw();
+}
+
+static double draw_droidloom(cairo_t *cr) {
+	double y = zmc_header(cr, "droidloom");
+	y = zmc_switch(cr, y, "Android runtime", app.dl_on, ACT_DROIDLOOM_TOGGLE);
+	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+	y += zmc_text(cr,
+		"When off, Droidloom and its user sockets are stopped and masked, and Android app tiles are locked out to free RAM. "
+		"Turn it on to unmask and start the runtime again.",
+		FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 20;
+
+	const char *status = app.dl_busy && app.dl_busy_msg[0] ? app.dl_busy_msg :
+		!app.dl_on ? "Off — Android apps blocked" :
+		app.dl_running ? "Running" :
+		"Enabled (dormant / starting)";
+	y = zmc_field(cr, y, "Status", status);
+
+	char daemon_str[96];
+	snprintf(daemon_str, sizeof(daemon_str), "droidloomd: %s, wayland: %s",
+		app.dl_daemon ? "active" : (app.dl_on ? "stopped" : "masked"),
+		app.dl_running ? "active" : "stopped");
+	y = zmc_field(cr, y, "Services", daemon_str);
+	y = zmc_field(cr, y, "Memory", app.dl_ram);
+	y = zmc_field(cr, y, "State file", DROIDLOOM_STATE_FILE);
+
+	if (app.dl_on && !app.dl_busy) {
+		y += 8;
+		y = zmc_button(cr, MARGIN, y, zmc.width - 2 * MARGIN, "Restart Android runtime", ACT_DROIDLOOM_RESTART, 0);
+	}
+	return y + 20;
 }
 
 /* `text` as one word of a shell command, whatever is in it: in single quotes,
@@ -1226,12 +1364,16 @@ static double draw_apps(cairo_t *cr) {
 	double y = zmc_pivot_next(cr, "applications", "system", ACT_OPEN_PAGE, PAGE_MAIN);
 	char detail[128];
 	y = zmc_entry(cr, y, "apps", "choose apps that run in the background", ACT_OPEN_PAGE, PAGE_INSTALLED_APPS);
+	droidloom_load();
+	if (app.dl_installed) {
+		droidloom_summary(detail, sizeof(detail));
+		y = zmc_entry(cr, y, "droidloom", detail, ACT_OPEN_PAGE, PAGE_DROIDLOOM);
+	}
 	y = zmc_entry(cr, y, "keyboard", app.haptics ? "vibrate on touch: on" : "vibrate on touch: off",
 		ACT_OPEN_PAGE, PAGE_KEYBOARD);
 
 	/* Performance and Dynamic Boost System now live under Power Management
-	 * (system tab); the detail here is unused. */
-	(void)detail;
+	 * (system tab). */
 
 	y = zmc_entry(cr, y, "developer tests", "demo tiles, slow motion, ZrnDevTest", ACT_OPEN_PAGE, PAGE_DEV);
 
@@ -3318,6 +3460,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_APPS: return draw_apps(cr);
 	case PAGE_INSTALLED_APPS: return draw_installed_apps(cr);
 	case PAGE_APP_DETAIL: return draw_app_detail(cr);
+	case PAGE_DROIDLOOM: return draw_droidloom(cr);
 	case PAGE_THEME: return draw_theme(cr);
 	case PAGE_ACCENTS: return draw_accents(cr);
 	case PAGE_WALLS: return draw_wallpapers(cr);
@@ -3811,6 +3954,28 @@ static void activate(int action, int arg) {
 		if (system(app.wowlan_on ? "sudo -n /usr/local/sbin/zrn-sleepd wowlan on >/dev/null 2>&1" :
 				"sudo -n /usr/local/sbin/zrn-sleepd wowlan off >/dev/null 2>&1") != 0) {}
 		break;
+	case ACT_DROIDLOOM_TOGGLE: {
+		bool target = !app.dl_on;
+		app.dl_on = target;
+		app.dl_busy = true;
+		app.dl_want = target ? 1 : 0;
+		app.dl_busy_since = zmc_now_ms();
+		snprintf(app.dl_busy_msg, sizeof(app.dl_busy_msg), target ? "Turning on..." : "Turning off...");
+		if (system(target ? "sudo -n " DROIDLOOM_CTL " on >/dev/null 2>&1 &" :
+				"sudo -n " DROIDLOOM_CTL " off >/dev/null 2>&1 &") != 0) {}
+		zmc_redraw();
+		break;
+	}
+	case ACT_DROIDLOOM_RESTART:
+		if (app.dl_on && !app.dl_busy) {
+			app.dl_busy = true;
+			app.dl_want = 2;
+			app.dl_busy_since = zmc_now_ms();
+			snprintf(app.dl_busy_msg, sizeof(app.dl_busy_msg), "Restarting...");
+			if (system("sudo -n " DROIDLOOM_CTL " restart >/dev/null 2>&1 &") != 0) {}
+			zmc_redraw();
+		}
+		break;
 	case ACT_TICKLE_BATTERY:
 	case ACT_TICKLE_CHARGING:
 	case ACT_TICKLE_SAVER: {
@@ -4255,6 +4420,11 @@ static void arrived(int page) {
     if (page == PAGE_DATE) { date_focus = -1; date_job(false); }
 	if (page == PAGE_MAIN || page == PAGE_APPS) {
 		hub_tab = page;	/* swiped to: where back returns to from under it */
+		if (page == PAGE_APPS) droidloom_load();
+	}
+	if (page == PAGE_DROIDLOOM) {
+		droidloom_load();
+		zmc_every(1500, droidloom_tick);
 	}
 	if (page == PAGE_MOBILE) {
 		cell_load();
@@ -4320,6 +4490,7 @@ static const struct { const char *name; enum page page; } pages[] = {
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
 	{ "passcode", PAGE_PASSCODE }, { "passcode-entry", PAGE_PASSCODE_ENTRY }, { "passcode-key", PAGE_PASSCODE_KEY }, { "touch", PAGE_TOUCH },
+	{ "droidloom", PAGE_DROIDLOOM },
 };
 
 static int page_named(const char *name) {
@@ -4338,6 +4509,7 @@ static int render_to_file(const char *name, const char *path) {
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
+			if (pages[i].page == PAGE_DROIDLOOM) droidloom_load();
 			if (pages[i].page == PAGE_WALLGET) wg_render_prepare();
 			if (pages[i].page >= PAGE_PASSCODE && pages[i].page <= PAGE_PASSCODE_KEY) pc_render_prepare(pages[i].page);
 			/* 664 points: the app area on the phone; ZT_RENDER_HEIGHT for a whole long page */
@@ -4368,6 +4540,7 @@ int main(int argc, char **argv) {
 		int page = page_named(argv[1]);
 		if (page == PAGE_WIFI) wifi_load();
 		if (page == PAGE_INSTALLED_APPS) installed_load();
+		if (page == PAGE_DROIDLOOM) droidloom_load();
 		if (page == PAGE_WALLGET) wg_start();
 		return zmc_run(&settings, page);
 	}
