@@ -4918,7 +4918,9 @@ double zmc_picker(cairo_t *cr, double y, const char *caption, const char *const 
 	if (!zmc.configured) {
 		p = open ? 1 : 0;	/* drawn into a file: no motion, the end state */
 	}
-	if (p > 0.001 && p < 0.999) {
+	/* (by the clock, not by p: the first frame is still all shut, or all open,
+	 * and one that asked for no other stayed so until something else drew) */
+	if (zmc.configured && moving == action && now - since < (opening ? PICKER_OPEN_MS : PICKER_CLOSE_MS)) {
 		zmc.picker_until = now + 100;
 	}
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
