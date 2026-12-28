@@ -1,0 +1,13 @@
+[Unit]
+Description=The cameras, unless the last start with them failed
+After=local-fs.target systemd-udevd.service d2s-sound.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/d2s-camera start
+ExecStop=/usr/local/sbin/d2s-camera stop
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

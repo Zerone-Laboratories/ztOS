@@ -18,7 +18,18 @@ Note 10+ (SM-N975U, SM-N975W, SM-N9750) is a different phone: this does not work
 | Charging | Works at 5 V: about 0.5 A into the battery from a computer, 1.3 A from a wall charger. No 9 V fast charging |
 | Speakers | Both work, with a low volume limit (see below) |
 | Restart | Works |
-| Not there yet | The panel's own brightness control, microphones, modem and calls, Bluetooth, cameras, motion sensors, fingerprint, vibration, Android apps, suspend, processor clocks and idle states |
+| Cameras | Main, ultra-wide and front, as raw 10-bit pictures (`kernel/camera.patch`, `camera/`). `camera/d2scam.py` makes OpenCV pictures of them, with exposure, white balance and focus in software: up to 240 a second from main and front, 112 from the ultra-wide, 60 from the main one's 4K mode at half size. Not a webcam for other apps yet |
+| Not there yet | The panel's own brightness control, microphones, modem and calls, Bluetooth, telephoto and depth cameras, motion sensors, fingerprint, vibration, Android apps, suspend, processor clocks and idle states |
+
+### Cameras
+
+The sensors' register tables are Samsung's and not in this repository. Before `build-system.sh`, make
+them from Samsung's published kernel source for this phone (the folder with `fimc-is-cis-2l4-setB.h`):
+
+    devices/samsung-d2s/camera/make-sensor-files.py SOURCE-FOLDER build/d2s/sensors
+
+Without them the phone works, but has no cameras. OpenCV programs also need `python-opencv` and
+`v4l-utils`; `camera/opencv-demo.py` is an example.
 
 ## Before you start
 

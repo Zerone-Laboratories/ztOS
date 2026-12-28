@@ -58,6 +58,8 @@ git -C "$SRC" apply "$HERE/gpu.patch"
 git -C "$SRC" apply "$HERE/wifi.patch"
 # sound: the S10's driver on this phone, powered up only when it is loaded
 git -C "$SRC" apply "$HERE/audio.patch"
+# cameras: let the S10's drivers run on this phone; its own main camera program
+git -C "$SRC" apply "$HERE/camera.patch"
 
 DTS=$SRC/arch/arm64/boot/dts/exynos
 cp "$HERE/exynos9825-d2s.dts" "$DTS/"
@@ -89,7 +91,13 @@ MODS=(drivers/soc/samsung/exynos9820-g3d.ko drivers/gpu/drm/scheduler/gpu-sched.
 	drivers/firmware/cirrus/cs_dsp.ko sound/soc/codecs/snd-soc-wm-adsp.ko sound/soc/codecs/snd-soc-cs35l41-lib.ko
 	sound/soc/codecs/snd-soc-cs35l41.ko sound/soc/codecs/snd-soc-cs35l41-i2c.ko
 	sound/soc/samsung/s10-abox-session.ko sound/soc/samsung/snd-soc-s10-abox.ko
-	drivers/iio/adc/exynos_adc.ko drivers/thermal/thermal-generic-adc.ko)
+	drivers/iio/adc/exynos_adc.ko drivers/thermal/thermal-generic-adc.ko
+	drivers/mux/mux-gpio.ko
+	drivers/media/common/videobuf2/videobuf2-common.ko drivers/media/common/videobuf2/videobuf2-memops.ko
+	drivers/media/common/videobuf2/videobuf2-v4l2.ko drivers/media/common/videobuf2/videobuf2-dma-contig.ko)
+for m in s10-isppre-clock s10-cis-clock s10-cam-bus s10-s2mpb02 s10-s2mpb03 ak7374 s5k-cis exynos9820-csis s10-ois-mcu; do
+	MODS+=("drivers/media/platform/samsung/exynos9820-camera/$m.ko")
+done
 "${M[@]}" -s -j"$JOBS" "${MODS[@]}"
 mkdir -p "$DEST/modules"
 for m in "${MODS[@]}"; do cp "$OUT/$m" "$DEST/modules/"; done

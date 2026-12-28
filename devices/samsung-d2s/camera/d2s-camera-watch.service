@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the phone keeps running with the camera drivers
+After=d2s-camera.service
+
+[Service]
+ExecStart=/usr/local/sbin/d2s-camera watch
+
+[Install]
+WantedBy=multi-user.target

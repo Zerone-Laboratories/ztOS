@@ -28,11 +28,15 @@ docker run --rm --name ztos-d2s-system --cap-add SYS_ADMIN \
 	export DEBIAN_FRONTEND=noninteractive
 	apt-get update -qq
 	apt-get install -y -qq --no-install-recommends ca-certificates curl git rsync util-linux uidmap \
-		libarchive-tools dosfstools mtools e2fsprogs fdisk xz-utils zstd python3 python3-pip qt6-base-dev-tools > /dev/null
+		libarchive-tools dosfstools mtools e2fsprogs fdisk xz-utils zstd python3 python3-pip qt6-base-dev-tools gcc libc6-dev > /dev/null
 	mkdir -p /work/src
 	rsync -a --delete --exclude /build --exclude /.git /repo/ /work/src/
 	cp -r /repo/build/d2s/modules /work/src/devices/samsung-d2s/gpu/modules
 	cp /repo/build/d2s/kernel.release /work/src/devices/samsung-d2s/gpu/modules/
+	gcc -O3 -mcpu=cortex-a75 -fopenmp -shared -fPIC /repo/devices/samsung-d2s/camera/d2scam.c \
+		-o /work/src/devices/samsung-d2s/gpu/modules/libd2scam.so
+	# made by camera/make-sensor-files.py; without them there are no cameras
+	[ ! -d /repo/build/d2s/sensors ] || cp -r /repo/build/d2s/sensors /work/src/devices/samsung-d2s/gpu/modules/
 	mkdir -p /work/src/build
 	cd /work/src
 	exec python3 - <<PY

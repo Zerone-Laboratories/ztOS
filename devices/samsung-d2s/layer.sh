@@ -58,6 +58,25 @@ install -m644 "$DEVSRC/sound/d2s-sound.service" "$DEVSRC/sound/d2s-sound-watch.s
 # it would put old settings over the ones d2s-sound makes
 ln -sf /dev/null "$R/etc/systemd/system/alsa-restore.service"
 
+# The cameras (kernel/camera.patch): modules, loaded by d2s-camera with the same
+# catch. The sensors' files (camera/make-sensor-files.py) are Samsung's data: only
+# in an image built where they were made.
+for m in s10-s2mpb02 s10-s2mpb03 s10-isppre-clock s10-cis-clock s10-cam-bus mux-gpio videobuf2-common \
+	videobuf2-memops videobuf2-v4l2 videobuf2-dma-contig ak7374 s5k-cis exynos9820-csis; do
+	install -Dm644 "$DEVSRC/gpu/modules/$m.ko" "$R/usr/local/lib/d2s-camera/$KREL/$m.ko"
+done
+for f in "$DEVSRC"/gpu/modules/sensors/*.s5k; do
+	[ ! -e "$f" ] || install -Dm644 "$f" "$R/usr/lib/firmware/samsung/s10/${f##*/}"
+done
+install -Dm755 "$DEVSRC/camera/d2s-camera" "$R/usr/local/sbin/d2s-camera"
+install -m644 "$DEVSRC/camera/d2s-camera.service" "$DEVSRC/camera/d2s-camera-watch.service" "$R/etc/systemd/system/"
+# "import d2scam" for OpenCV programs (needs python-opencv and v4l-utils)
+for p in "$R"/usr/lib/python3.*/site-packages; do
+	[ ! -d "$p" ] || install -m644 "$DEVSRC/camera/d2scam.py" "$p/d2scam.py"
+done
+install -Dm755 "$DEVSRC/gpu/modules/libd2scam.so" "$R/usr/local/lib/d2s-camera/libd2scam.so"
+install -Dm755 "$DEVSRC/camera/opencv-demo.py" "$R/usr/local/share/d2s-camera/opencv-demo.py"
+
 cat > "$R/etc/ztoscoru/components" <<'COMP'
 # ztOSCOR-U on the Note 10+: none of the S9's hardware daemons.
 # kind|id|argument|title
@@ -135,6 +154,6 @@ RestartSec=1
 WantedBy=multi-user.target
 UNIT
 
-DEVICE_UNITS="zboot-usb-gadget zboot-firstboot d2s-usb-dhcp d2s-heat-guard d2s-gpu d2s-gpu-watch d2s-wifi d2s-wifi-watch d2s-gauge d2s-sound d2s-sound-watch d2s-charge d2s-charge-watch"
+DEVICE_UNITS="zboot-usb-gadget zboot-firstboot d2s-usb-dhcp d2s-heat-guard d2s-gpu d2s-gpu-watch d2s-wifi d2s-wifi-watch d2s-gauge d2s-sound d2s-sound-watch d2s-camera d2s-camera-watch d2s-charge d2s-charge-watch"
 # zrnperfd sets processor clocks; Android needs a network for its image and a GPU
 DEVICE_OFF="zrnperfd waydroid-container ztos-waydroid-images"
