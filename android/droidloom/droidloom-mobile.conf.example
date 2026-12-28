@@ -1,0 +1,11 @@
+# Example user drop-in: ~/.config/systemd/user/droidloom.service.d/10-mobile.conf
+# Adjust DROIDLOOM_BIG_CPUS / DROIDLOOM_LITTLE_CPUS to match your SoC topology.
+[Service]
+Environment=WAYLAND_DISPLAY=wayland-0
+Environment=DROIDLOOM_MODE=mobile
+Environment=DROIDLOOM_BIG_CPUS=6,7
+Environment=DROIDLOOM_LITTLE_CPUS=0,1,2,3,4,5
+# Reset ExecStartPost and pass a nonexistent DBUS_SESSION_BUS_ADDRESS so
+# `droidloomctl start --cell` does not block waiting on the host session bus.
+ExecStartPost=
+ExecStartPost=/usr/bin/env DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent /usr/bin/droidloomctl start --cell

@@ -1,0 +1,38 @@
+#!/bin/sh
+# Example boot-time Android tuning script for Droidloom (install to /usr/local/sbin/zt-droidloom-tune).
+# Trigger via a oneshot systemd unit ordered After=droidloomd.service / PartOf=droidloomd.service.
+set -u
+
+ADB_TARGET="${DROIDLOOM_ADB_TARGET:-10.177.0.2:5555}"
+MAX_CACHED="${DROIDLOOM_MAX_CACHED_PROCS:-16}"
+
+i=0
+while [ "$i" -lt 45 ]; do
+    adb connect "$ADB_TARGET" >/dev/null 2>&1 || true
+    if [ "$(adb -s "$ADB_TARGET" shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = "1" ]; then
+        break
+    fi
+    sleep 2
+    i=$((i + 1))
+done
+if [ "$(adb -s "$ADB_TARGET" shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" != "1" ]; then
+    exit 0
+fi
+
+# Multitasking & memory compaction tuning for mobile RAM budgets
+adb -s "$ADB_TARGET" shell "
+  settings put global activity_manager_constants max_cached_processes=${MAX_CACHED}
+  settings put global cached_apps_freezer enabled
+  device_config put activity_manager max_cached_processes ${MAX_CACHED}
+  device_config put activity_manager use_freezer true
+  device_config put activity_manager use_compaction true
+  device_config put activity_manager compact_action_1 some
+  device_config put activity_manager compact_action_2 all
+  device_config put activity_manager_native_boot use_freezer true
+" >/dev/null 2>&1 || true
+
+# Fix empty WebView provider (prevents crashes in browsers/WebView apps)
+wv="$(adb -s "$ADB_TARGET" shell settings get global webview_provider 2>/dev/null | tr -d "\r")"
+if [ -z "$wv" ] || [ "$wv" = "null" ] || [ "$wv" = "none" ]; then
+    adb -s "$ADB_TARGET" shell cmd webviewupdate set-webview-implementation com.android.webview >/dev/null 2>&1 || true
+fi
