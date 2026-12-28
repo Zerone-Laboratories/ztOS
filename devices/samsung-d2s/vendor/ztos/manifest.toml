@@ -1,5 +1,5 @@
 # ztOSIAL manifest: Samsung Galaxy Note 10+ (SM-N975F, d2s), Exynos 9825.
-# An early port: no brightness, modem, microphone or motion sensors yet.
+# An early port: no panel backlight control (ztMETRO dims in software), modem, microphone or motion sensors yet.
 
 [device]
 codename = "samsung-d2s"

@@ -7,7 +7,8 @@ Note 10+ (SM-N975U, SM-N975W, SM-N9750) is a different phone: this does not work
 
 | Part | State |
 | --- | --- |
-| Display | Works: the bootloader's picture, 1440x3040. No brightness control yet |
+| Display | Works: the bootloader's picture, 1440x3040 |
+| Brightness | Works in software: ztMETRO darkens the picture. The panel itself stays at the bootloader's level |
 | S Pen | Works |
 | Touch | Works, but little tried: the test phone's panel is damaged |
 | Graphics | Works: panfrost, at the clock the bootloader leaves (156 MHz) |
@@ -17,7 +18,7 @@ Note 10+ (SM-N975U, SM-N975W, SM-N9750) is a different phone: this does not work
 | Charging | Works at 5 V: about 0.5 A into the battery from a computer, 1.3 A from a wall charger. No 9 V fast charging |
 | Speakers | Both work, with a low volume limit (see below) |
 | Restart | Works |
-| Not there yet | Brightness, microphones, modem and calls, Bluetooth, cameras, motion sensors, fingerprint, vibration, Android apps, suspend, processor clocks and idle states |
+| Not there yet | The panel's own brightness control, microphones, modem and calls, Bluetooth, cameras, motion sensors, fingerprint, vibration, Android apps, suspend, processor clocks and idle states |
 
 ## Before you start
 
