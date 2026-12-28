@@ -1,0 +1,14 @@
+[Unit]
+Description=The graphics driver, unless the last start with it failed
+After=local-fs.target systemd-udevd.service
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/d2s-gpu start
+ExecStop=/usr/local/sbin/d2s-gpu stop
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

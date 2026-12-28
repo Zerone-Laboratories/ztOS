@@ -1,0 +1,97 @@
+--- a/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
++++ b/drivers/net/wireless/broadcom/brcm80211/brcmfmac/pcie.c
+@@ -2396,6 +2396,73 @@
+ 	return ret;
+ }
+ 
++/*
++ * The BCM4375's module maker code, from its one-time memory: Samsung ships one
++ * NVRAM file per code, and the wrong one means wrong transmit power. The code
++ * becomes the board type, "module-VV-VV", so only that file is ever loaded.
++ * Addresses and values: dhd_parse_board_information_bcm() in Samsung's
++ * bcmdhd_100_15. The MAC address in the same memory is not looked at.
++ */
++static void brcmf_pcie_read_4375_module(struct brcmf_pciedev_info *devinfo)
++{
++	static const u32 ctl[2][2] = {
++		{ 0x18010324, 0x00fa0000 },	/* OTP control 1 */
++		{ 0x18012618, 0x0e4fffff },	/* PMU min resource mask */
++	};
++	struct device *dev = &devinfo->pdev->dev;
++	struct brcmf_core *gci, *pmu;
++	u32 raw[22], old[2] = {};
++	u8 *cis = (u8 *)raw;
++	bool switched = false;
++	int i, len;
++
++	devinfo->settings->board_type = "module-unknown";
++	gci = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_GCI);
++	pmu = brcmf_chip_get_core(devinfo->ci, BCMA_CORE_PMU);
++	if (!gci || gci->base != 0x18010000 || !pmu || pmu->base != 0x18012000) {
++		dev_err(dev, "module code: not the chip layout expected\n");
++		return;
++	}
++
++again:
++	for (i = 0; i < ARRAY_SIZE(raw); i++)
++		raw[i] = brcmf_pcie_buscore_read32(devinfo, 0x18011120 + 4 * i);
++	if (cis[0] != 0x80 && !switched) {
++		for (i = 0; i < 2; i++) {
++			old[i] = brcmf_pcie_buscore_read32(devinfo, ctl[i][0]);
++			brcmf_pcie_buscore_write32(devinfo, ctl[i][0], ctl[i][1]);
++			brcmf_pcie_buscore_read32(devinfo, ctl[i][0]);
++		}
++		switched = true;
++		goto again;
++	}
++	if (switched)
++		for (i = 1; i >= 0; i--)
++			brcmf_pcie_buscore_write32(devinfo, ctl[i][0], old[i]);
++
++	if (cis[0] != 0x80) {
++		dev_err(dev, "module code: not found (first byte %02x)\n", cis[0]);
++		return;
++	}
++	for (i = 0; i + 2 < sizeof(raw) && cis[i] == 0x80; i += 2 + len) {
++		len = cis[i + 1];
++		if (!len || i + 2 + len > sizeof(raw))
++			break;
++		if (cis[i + 2] == 0x81 && len >= 3) {
++			const char *type = devm_kasprintf(dev, GFP_KERNEL,
++							  "module-%02x-%02x",
++							  cis[i + 3], cis[i + 4]);
++
++			if (type)
++				devinfo->settings->board_type = type;
++			dev_info(dev, "module code %*ph%s\n", len - 1, &cis[i + 3],
++				 switched ? " (OTP switched on)" : "");
++			return;
++		}
++	}
++	dev_err(dev, "module code: no maker entry\n");
++}
++
+ static int brcmf_pcie_read_otp(struct brcmf_pciedev_info *devinfo)
+ {
+ 	const struct pci_dev *pdev = devinfo->pdev;
+@@ -2427,6 +2494,9 @@
+ 		base = 0x113c;
+ 		words = 0x170;
+ 		break;
++	case BRCM_CC_4375_CHIP_ID:
++		brcmf_pcie_read_4375_module(devinfo);
++		return 0;
+ 	default:
+ 		/* OTP not supported on this chip */
+ 		return 0;
+@@ -2604,7 +2674,9 @@
+ 
+ 	fwreq->items[BRCMF_PCIE_FW_CODE].type = BRCMF_FW_TYPE_BINARY;
+ 	fwreq->items[BRCMF_PCIE_FW_NVRAM].type = BRCMF_FW_TYPE_NVRAM;
+-	fwreq->items[BRCMF_PCIE_FW_NVRAM].flags = BRCMF_FW_REQF_OPTIONAL;
++	/* the BCM4375 has no safe default: without its own file, no Wi-Fi */
++	if (devinfo->ci->chip != BRCM_CC_4375_CHIP_ID)
++		fwreq->items[BRCMF_PCIE_FW_NVRAM].flags = BRCMF_FW_REQF_OPTIONAL;
+ 	fwreq->items[BRCMF_PCIE_FW_CLM].type = BRCMF_FW_TYPE_BINARY;
+ 	fwreq->items[BRCMF_PCIE_FW_CLM].flags = BRCMF_FW_REQF_OPTIONAL;
+ 	fwreq->items[BRCMF_PCIE_FW_TXCAP].type = BRCMF_FW_TYPE_BINARY;

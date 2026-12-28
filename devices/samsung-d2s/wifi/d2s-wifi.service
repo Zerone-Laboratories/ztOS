@@ -1,0 +1,13 @@
+[Unit]
+Description=The Wi-Fi driver, unless the last start with it failed
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/d2s-wifi start
+ExecStop=/usr/local/sbin/d2s-wifi stop
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

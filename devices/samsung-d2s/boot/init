@@ -1,0 +1,79 @@
+#!/bin/sh
+# The Note 10+'s /init for ztOS: find the root by its label (ZR_ARCH, in
+# USERDATA) and hand over to it. Packed by "build-boot.sh ztos".
+#
+# uniLoader has told the bootloader that the next start is the recovery, and
+# started the chip's watchdog. Until ztOS's USB is up (it makes
+# /run/zboot.hold), a timer resets the phone after LIMIT seconds, so a start
+# that hangs ends in TWRP.
+LIMIT=300
+
+export PATH=/bin
+/bin/busybox --install -s /bin 2>/dev/null
+mkdir -p /proc /sys /dev /run /newroot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mount -t tmpfs -o mode=755 tmpfs /run
+
+say() {
+	echo "ztos: $*" > /dev/kmsg
+	echo "ztos: $*" > /dev/pmsg0 2>/dev/null
+	echo "$*" > /dev/tty0
+}
+
+wdt=
+for w in /sys/class/watchdog/watchdog*; do
+	case "$(cat "$w/identity" 2>/dev/null)" in *S3C2410*) wdt=/dev/${w##*/} ;; esac
+done
+# opened and closed each time: it keeps running, and systemd can take it over
+feed() { [ -n "$wdt" ] && echo -n . > "$wdt"; }
+
+# No way on: leave the reason on the screen, then TWRP.
+fail() {
+	say "cannot start ztOS: $*"
+	say "back to TWRP in 30 s"
+	i=0
+	while [ "$i" -lt 6 ]; do feed; sleep 5; i=$((i + 1)); done
+	echo b > /proc/sysrq-trigger
+	sleep 60
+}
+
+say "ztOS on $(uname -r)"
+feed
+i=0
+root=
+while [ "$i" -lt 40 ]; do
+	root=$(findfs LABEL=ZR_ARCH 2>/dev/null) && [ -b "$root" ] && break
+	root=
+	i=$((i + 1))
+	sleep 0.5
+done
+[ -n "$root" ] || fail "no ZR_ARCH filesystem"
+
+# the label has to be on the partition the installer writes, and no other
+name=$(sed -n 's/^PARTNAME=//p' "/sys/class/block/${root##*/}/uevent")
+case "$name" in
+userdata|USERDATA) ;;
+*) fail "ZR_ARCH is on ${name:-an unnamed partition}, not userdata" ;;
+esac
+
+feed
+mount -t ext4 -o ro "$root" /newroot || fail "cannot mount $root"
+[ -x /newroot/usr/lib/systemd/systemd ] || fail "no system on $root"
+
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /dev /newroot/dev
+mount --move /run /newroot/run
+# Its folder is in the new root, so its paths hold after the handover; nothing
+# but shell built-ins once the sleep, started before, is over.
+(
+	cd /newroot || exit 0
+	sleep "$LIMIT"
+	[ -e run/zboot.hold ] && exit 0
+	echo "ztos: no USB after $LIMIT s: resetting" > dev/kmsg
+	echo b > proc/sysrq-trigger
+) &
+[ -n "$wdt" ] && echo -n . > "/newroot$wdt"
+exec switch_root /newroot /usr/lib/systemd/systemd

@@ -1,0 +1,68 @@
+--- a/drivers/soc/samsung/exynos9820-g3d.c
++++ b/drivers/soc/samsung/exynos9820-g3d.c
+@@ -1155,6 +1155,52 @@
+ 	return devm_kstrdup_const(dev, name, GFP_KERNEL);
+ }
+ 
++/*
++ * "ztos,keep-boot-clock": this chip's voltages are not known here, so the GPU
++ * is only used exactly as the bootloader left it: powered, its core on PLL_G3D
++ * at the vendor's lowest rate (156 MHz) or on the oscillator. The domain is then
++ * never switched off, so the power-on path and its 800 MHz switch clock are
++ * never reached, and nothing asks for another rate.
++ */
++static int exynos9820_g3d_check_boot_clock(struct exynos9820_g3d_pd *pd,
++					   bool is_on)
++{
++	const struct exynos9820_g3d_cmu_save *s = &pd->cmu_save;
++	unsigned long pll_khz = 0;
++	u32 con0, pdiv;
++	bool core, from_switch, from_pll;
++
++	if (!is_on)
++		return dev_err_probe(pd->dev, -ENODEV,
++				     "the bootloader left the GPU off: not touched\n");
++
++	con0 = readl_relaxed(pd->pll_top + PLL_CON0_PLL_G3D);
++	pdiv = (con0 >> 8) & 0x3f;
++	if (pdiv)
++		pll_khz = 26000UL * ((con0 >> 16) & 0x3ff) / (pdiv << (con0 & 7));
++
++	exynos9820_g3d_cmu_save(pd);
++	exynos9820_g3d_cmu_restore_gates(pd);
++
++	core = s->mux_emb & MUX_SEL;
++	from_switch = s->mux_busd & MUX_BUSD_SEL;
++	from_pll = s->mux_bus & MUX_SEL;
++	dev_info(pd->dev, "boot clock: PLL_G3D %lu kHz (con0=0x%x), core on %s\n",
++		 pll_khz, con0, !core ? "the oscillator" :
++		 from_switch ? "the switch clock" :
++		 from_pll ? "PLL_G3D" : "the oscillator (bus)");
++
++	if (core && from_switch)
++		return dev_err_probe(pd->dev, -EPERM,
++				     "the GPU is on the fast switch clock: not used\n");
++	if (!pll_khz || pll_khz > 157000)
++		return dev_err_probe(pd->dev, -EPERM,
++				     "PLL_G3D is not at its lowest rate: not used\n");
++
++	pd->genpd.flags |= GENPD_FLAG_ALWAYS_ON;
++	return 0;
++}
++
+ static int exynos9820_g3d_pd_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -1213,6 +1259,12 @@
+ 	is_on = (outer_status & PMU_LOCAL_PWR_CFG) &&
+ 		(emb_status & PMU_LOCAL_PWR_CFG);
+ 
++	if (of_property_read_bool(dev->of_node, "ztos,keep-boot-clock")) {
++		ret = exynos9820_g3d_check_boot_clock(pd, is_on);
++		if (ret)
++			return ret;
++	}
++
+ 	ret = pm_genpd_init(&pd->genpd, NULL, !is_on);
+ 	if (ret)
+ 		return ret;

@@ -1,0 +1,189 @@
+diff --git a/drivers/clk/samsung/clk-exynos9820.c b/drivers/clk/samsung/clk-exynos9820.c
+index 3ffdd77..4726446 100644
+--- a/drivers/clk/samsung/clk-exynos9820.c
++++ b/drivers/clk/samsung/clk-exynos9820.c
+@@ -823,8 +823,12 @@ static const struct samsung_cmu_info peric0_cmu_info __initconst = {
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_PCLK		0x20c4
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_IPCLK		0x20c8
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_PCLK		0x20cc
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_I2C_IPCLKPORT_IPCLK		0x20d0
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_I2C_IPCLKPORT_PCLK		0x20d4
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI10_USI_IPCLKPORT_IPCLK		0x20e8
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI10_USI_IPCLKPORT_PCLK		0x20ec
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI11_I2C_IPCLKPORT_IPCLK		0x20f0
++#define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI11_I2C_IPCLKPORT_PCLK		0x20f4
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI16_USI_IPCLKPORT_IPCLK		0x2108
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI16_USI_IPCLKPORT_PCLK		0x210c
+ #define CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI17_I2C_IPCLKPORT_IPCLK		0x2110
+@@ -871,8 +875,12 @@ static const unsigned long peric1_clk_regs[] __initconst = {
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_PCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_IPCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_PCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_I2C_IPCLKPORT_IPCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_I2C_IPCLKPORT_PCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI10_USI_IPCLKPORT_IPCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI10_USI_IPCLKPORT_PCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI11_I2C_IPCLKPORT_IPCLK,
++	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI11_I2C_IPCLKPORT_PCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI16_USI_IPCLKPORT_IPCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI16_USI_IPCLKPORT_PCLK,
+ 	CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI17_I2C_IPCLKPORT_IPCLK,
+@@ -1018,6 +1026,20 @@ static const struct samsung_gate_clock peric1_gate_clks[] __initconst = {
+ 	GATE(CLK_GOUT_PERIC1_USI08_I2C_PCLK, "gout_peric1_usi08_i2c_pclk",
+ 	     "mout_peric1_bus_user",
+ 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_I2C_IPCLKPORT_PCLK, 21, 0, 0),
++	GATE(CLK_GOUT_PERIC1_USI09_I2C_IPCLK, "gout_peric1_usi09_i2c_ipclk",
++	     "dout_peric1_usi_i2c",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_I2C_IPCLKPORT_IPCLK, 21,
++	     CLK_SET_RATE_PARENT, 0),
++	GATE(CLK_GOUT_PERIC1_USI09_I2C_PCLK, "gout_peric1_usi09_i2c_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI09_I2C_IPCLKPORT_PCLK, 21, 0, 0),
++	GATE(CLK_GOUT_PERIC1_USI11_I2C_IPCLK, "gout_peric1_usi11_i2c_ipclk",
++	     "dout_peric1_usi_i2c",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI11_I2C_IPCLKPORT_IPCLK, 21,
++	     CLK_SET_RATE_PARENT, 0),
++	GATE(CLK_GOUT_PERIC1_USI11_I2C_PCLK, "gout_peric1_usi11_i2c_pclk",
++	     "mout_peric1_bus_user",
++	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI11_I2C_IPCLKPORT_PCLK, 21, 0, 0),
+ 	GATE(CLK_GOUT_PERIC1_USI08_USI_IPCLK, "gout_peric1_usi08_usi_ipclk",
+ 	     "dout_peric1_usi08_usi",
+ 	     CLK_CON_GAT_GOUT_BLK_PERIC1_UID_USI08_USI_IPCLKPORT_IPCLK, 21,
+diff --git a/drivers/input/touchscreen/wacom_w9000.c b/drivers/input/touchscreen/wacom_w9000.c
+index 4a2629a..3303ded 100644
+--- a/drivers/input/touchscreen/wacom_w9000.c
++++ b/drivers/input/touchscreen/wacom_w9000.c
+@@ -22,8 +22,12 @@
+ #define CMD_QUERY_RETRIES	8
+ 
+ /* Message length */
+-#define CMD_QUERY_NUM_MAX	9
+-#define MSG_COORD_NUM_MAX	12
++#define CMD_QUERY_NUM_MAX	25
++#define MSG_COORD_NUM_MAX	17
++
++/* W9020: the low bits of a message's first byte say what it is */
++#define MSG_TYPE_MASK		0x0f
++#define MSG_TYPE_COORD		1
+ 
+ /* Commands */
+ #define CMD_QUERY		0x2a
+@@ -31,6 +35,8 @@
+ struct wacom_w9000_variant {
+ 	const u8 cmd_query_num;
+ 	const u8 msg_coord_num;
++	/* W9020: no query command, the answer follows an empty message */
++	const u8 query_offset;
+ 	const char *name;
+ };
+ 
+@@ -85,14 +91,24 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
+ {
+ 	struct i2c_client *client = wacom_data->client;
+ 	struct device *dev = &wacom_data->client->dev;
+-	u8 data[CMD_QUERY_NUM_MAX];
++	u8 buf[CMD_QUERY_NUM_MAX];
++	u8 *data = buf + wacom_data->variant->query_offset;
+ 	int retry;
+ 	int error;
+ 
+ 	for (retry = 0; retry < CMD_QUERY_RETRIES; retry++) {
+-		error = wacom_w9000_read(client, CMD_QUERY,
+-					 wacom_data->variant->cmd_query_num,
+-					 data);
++		if (wacom_data->variant->query_offset) {
++			error = i2c_master_recv(client, buf,
++						wacom_data->variant->cmd_query_num);
++			if (error == wacom_data->variant->cmd_query_num)
++				error = 0;
++			else if (error >= 0)
++				error = -EIO;
++		} else {
++			error = wacom_w9000_read(client, CMD_QUERY,
++						 wacom_data->variant->cmd_query_num,
++						 buf);
++		}
+ 		if (!error && data[0] == 0x0f)
+ 			break;
+ 	}
+@@ -104,7 +120,7 @@ static int wacom_w9000_query(struct wacom_w9000_data *wacom_data)
+ 		return -EIO;
+ 
+ 	dev_dbg(dev, "query: %*ph, %d\n",
+-		wacom_data->variant->cmd_query_num, data, retry);
++		wacom_data->variant->cmd_query_num, buf, retry);
+ 
+ 	wacom_data->prop.max_x = get_unaligned_be16(&data[1]);
+ 	wacom_data->prop.max_y = get_unaligned_be16(&data[3]);
+@@ -169,6 +185,10 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
+ 
+ 	dev_dbg(dev, "data: %*ph\n", wacom_data->variant->msg_coord_num, data);
+ 
++	if (wacom_data->variant->query_offset &&
++	    (data[0] & MSG_TYPE_MASK) != MSG_TYPE_COORD)
++		return;
++
+ 	if (data[0] & BIT(7)) {
+ 		wacom_data->pen_proximity = true;
+ 
+@@ -179,6 +199,8 @@ static void wacom_w9000_coord(struct wacom_w9000_data *wacom_data)
+ 		x = get_unaligned_be16(&data[1]);
+ 		y = get_unaligned_be16(&data[3]);
+ 		pressure = get_unaligned_be16(&data[5]);
++		if (wacom_data->variant->query_offset)
++			pressure &= 0x0fff;
+ 
+ 		if (wacom_data->variant->msg_coord_num > 7)
+ 			distance = data[7];
+@@ -333,6 +355,7 @@ static int wacom_w9000_probe(struct i2c_client *client)
+ 	input_dev->open = wacom_w9000_open;
+ 	input_dev->close = wacom_w9000_close;
+ 
++	__set_bit(INPUT_PROP_DIRECT, input_dev->propbit);
+ 	input_set_capability(input_dev, EV_KEY, BTN_TOUCH);
+ 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_PEN);
+ 	input_set_capability(input_dev, EV_KEY, BTN_TOOL_RUBBER);
+@@ -412,10 +435,18 @@ static const struct wacom_w9000_variant w9007a_v1 = {
+ 	.name = "Wacom W9007A V1 Digitizer",
+ };
+ 
++static const struct wacom_w9000_variant w9020 = {
++	.cmd_query_num	= 25,
++	.msg_coord_num	= 17,
++	.query_offset	= 16,
++	.name = "Wacom W9020 Digitizer",
++};
++
+ static const struct of_device_id wacom_w9000_of_match[] = {
+ 	{ .compatible = "wacom,w9002", .data = &w9002 },
+ 	{ .compatible = "wacom,w9007a-lt03", .data = &w9007a_lt03, },
+ 	{ .compatible = "wacom,w9007a-v1", .data = &w9007a_v1, },
++	{ .compatible = "wacom,w9020", .data = &w9020, },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, wacom_w9000_of_match);
+@@ -424,6 +455,7 @@ static const struct i2c_device_id wacom_w9000_id[] = {
+ 	{ .name = "w9002", .driver_data = (kernel_ulong_t)&w9002 },
+ 	{ .name = "w9007a-lt03", .driver_data = (kernel_ulong_t)&w9007a_lt03 },
+ 	{ .name = "w9007a-v1", .driver_data = (kernel_ulong_t)&w9007a_v1 },
++	{ .name = "w9020", .driver_data = (kernel_ulong_t)&w9020 },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(i2c, wacom_w9000_id);
+diff --git a/include/dt-bindings/clock/exynos9820.h b/include/dt-bindings/clock/exynos9820.h
+index db84c4c..ad12510 100644
+--- a/include/dt-bindings/clock/exynos9820.h
++++ b/include/dt-bindings/clock/exynos9820.h
+@@ -173,7 +173,11 @@
+ #define CLK_DOUT_PERIC1_USI17_USI		43
+ #define CLK_GOUT_PERIC1_USI17_USI_IPCLK		44
+ #define CLK_GOUT_PERIC1_USI17_USI_PCLK		45
+-#define CLK_NR_PERIC1				46
++#define CLK_GOUT_PERIC1_USI09_I2C_IPCLK		46
++#define CLK_GOUT_PERIC1_USI09_I2C_PCLK		47
++#define CLK_GOUT_PERIC1_USI11_I2C_IPCLK		48
++#define CLK_GOUT_PERIC1_USI11_I2C_PCLK		49
++#define CLK_NR_PERIC1				50
+ 
+ /* CMU_FSYS0A */
+ #define CLK_MOUT_FSYS0A_BUS_USER				1

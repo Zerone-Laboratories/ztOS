@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep the battery charging, unless the last start with it failed
+# d2s-gauge: the battery's level and voltage are checked too
+After=local-fs.target d2s-gauge.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/d2s-charge start
+ExecStop=/usr/local/sbin/d2s-charge stop
+TimeoutStartSec=80
+
+[Install]
+WantedBy=multi-user.target

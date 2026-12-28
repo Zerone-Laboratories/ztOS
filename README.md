@@ -55,7 +55,7 @@ From a Galaxy S9 running ztOS (taken from the live display with `scripts/phone-g
 | | |
 |---|---|
 | `ial/` | ztOSIAL: the hardware interfaces between the GSI and a phone ([ial/README.md](ial/README.md)) |
-| `devices/` | device layers: `samsung-starlte` (the S9) and `qemu-virt` |
+| `devices/` | device layers: `samsung-starlte` (the S9), `samsung-d2s` (the Exynos Note 10+, an early port with its own [README](devices/samsung-d2s/README.md)) and `qemu-virt` |
 | `installer/` | `ztos`, the installer: builds ztOS and installs it in QEMU or on the phone |
 | `os/` | what makes the system ztOS: its packages, files (identity, session, updater, default tiles, fonts) and apps (Welcome, Updates) |
 | `ztmetro/` | the shell, its toolkit (ZrnMetroCore), the apps written with it (Settings, ZrnDevTest, Phone, Messaging, People) and the system daemons |

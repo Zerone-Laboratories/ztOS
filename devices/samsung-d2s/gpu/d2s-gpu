@@ -1,0 +1,74 @@
+#!/bin/sh
+# The Note 10+'s graphics driver, with a safety catch.
+#
+#   d2s-gpu start    load it (at boot, before the screen starts)
+#   d2s-gpu watch    a while later: is the screen really drawn by it?
+#   d2s-gpu stop     an orderly shutdown
+#   d2s-gpu on|off   try it again at the next start | never load it
+#   d2s-gpu status
+#
+# "trying" is on the disk from just before the driver is loaded until the
+# screen has worked for a while. Found at a start, it means that the last one
+# froze or was cut off: the driver stays off, and the processor draws, until
+# "d2s-gpu on". /run/d2s-gpu.on tells the session to use it.
+S=${D2S_GPU_STATE:-/var/lib/d2s-gpu}
+FLAG=${D2S_GPU_FLAG:-/run/d2s-gpu.on}
+MODS=${D2S_GPU_MODS:-/usr/local/lib/d2s-gpu/$(uname -r)}
+NODE=${D2S_GPU_NODE:-/dev/dri/renderD128}
+LOG=${D2S_GPU_LOG:-/home/*/.local/state/ztmetro.log}
+INSMOD=${D2S_GPU_INSMOD:-insmod}
+WAIT=${D2S_GPU_WAIT:-40}
+
+say() { echo "d2s-gpu: $*"; }
+turn_off() {
+	say "$1: off, the processor draws (sudo d2s-gpu on: try again)"
+	echo "$1" > "$S/off"
+	rm -f "$S/trying" "$FLAG"
+	sync
+}
+
+mkdir -p "$S"
+case ${1:-status} in
+start)
+	rm -f "$FLAG"
+	if [ -e "$S/off" ]; then say "off: $(cat "$S/off")"; exit 0; fi
+	if [ -e "$S/trying" ]; then turn_off "the last start with it did not finish"; exit 0; fi
+	if [ ! -d "$MODS" ]; then say "no driver for this kernel"; exit 0; fi
+	echo 1 > "$S/trying"
+	sync
+	if [ ! -e "$NODE" ]; then
+		for m in exynos9820-g3d gpu-sched panfrost; do
+			timeout 15 "$INSMOD" "$MODS/$m.ko" || { turn_off "$m does not load"; exit 0; }
+		done
+	fi
+	i=0
+	while [ ! -e "$NODE" ]; do
+		i=$((i + 1))
+		if [ "$i" -gt 30 ]; then turn_off "the driver found no graphics chip"; exit 0; fi
+		sleep 0.1
+	done
+	: > "$FLAG"
+	say "loaded"
+	;;
+watch)
+	[ -e "$FLAG" ] || exit 0
+	sleep "$WAIT"
+	if pgrep -x ztmetro > /dev/null && grep -qs 'GL renderer: Mali' $LOG; then
+		rm -f "$S/trying"
+		sync
+		say "the screen works with it"
+	else
+		turn_off "the screen did not start with it"
+		systemctl restart greetd
+	fi
+	;;
+stop) rm -f "$S/trying"; sync ;;
+on) rm -f "$S/off" "$S/trying"; sync; say "tried at the next start" ;;
+off) turn_off "switched off by hand"; say "from the next start of the screen" ;;
+status)
+	if [ -e "$FLAG" ]; then say "in use"; else say "not in use"; fi
+	[ ! -e "$S/off" ] || say "off: $(cat "$S/off")"
+	[ ! -e "$S/trying" ] || say "on trial"
+	;;
+*) sed -n '2,9p' "$0"; exit 2 ;;
+esac

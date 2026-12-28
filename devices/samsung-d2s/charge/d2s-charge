@@ -1,0 +1,73 @@
+#!/bin/sh
+# The Note 10+ keeps charging (kernel/charge), with a safety catch like d2s-wifi's.
+#
+#   d2s-charge start     load it | stop: an orderly shutdown
+#   d2s-charge watch     a while later: still running, so it is good
+#   d2s-charge on|off    try it again at the next start | never load it
+#   d2s-charge status
+#
+# Off, the phone runs from the cable, but the battery stops filling about 80 s
+# after the start: the charger's own watchdog. This has to be in before that.
+S=${D2S_CHARGE_STATE:-/var/lib/d2s-charge}
+MODS=${D2S_CHARGE_MODS:-/usr/local/lib/d2s-charge/$(uname -r)}
+INSMOD=${D2S_CHARGE_INSMOD:-insmod}
+IIO=${D2S_CHARGE_IIO:-/sys/bus/iio/devices}
+WAIT=${D2S_CHARGE_WAIT:-40}
+
+say() { echo "d2s-charge: $*"; }
+turn_off() {
+	say "$1: off (sudo d2s-charge on: try again)"
+	echo "$1" > "$S/off"
+	rm -f "$S/trying"
+	sync
+}
+load() { m=$1; shift; timeout 20 "$INSMOD" "$MODS/$m.ko" "$@" || { turn_off "$m does not load"; exit 0; }; }
+
+# The battery's sensor: 800 is 58 C, 3300 -4 C (the table in the device tree).
+# d2s-heat-guard believes every sensor and switches the phone off at 85 C: one
+# that is broken must not get that far.
+sensor_ok() {
+	raw=
+	for d in "$IIO"/*; do
+		case $(cat "$d/name" 2>/dev/null) in *15c40000.adc*) raw=$d/in_voltage4_raw ;; esac
+	done
+	[ -n "$raw" ] || return 1
+	for i in 1 2 3 4 5; do
+		v=$(cat "$raw" 2>/dev/null) || return 1
+		[ "$v" -gt 800 ] 2>/dev/null && [ "$v" -lt 3300 ] || { say "battery sensor: ${v:-nothing}"; return 1; }
+		sleep 0.1
+	done
+}
+
+mkdir -p "$S"
+case ${1:-status} in
+start)
+	if [ -e "$S/off" ]; then say "off: $(cat "$S/off")"; exit 0; fi
+	if [ -e "$S/trying" ]; then turn_off "the last start with it did not finish"; exit 0; fi
+	if [ ! -d "$MODS" ]; then say "no driver for this kernel"; exit 0; fi
+	echo 1 > "$S/trying"
+	sync
+	load exynos_adc
+	# not remembered: a sensible reading at the next start is enough
+	sensor_ok || { say "no battery temperature: not charging"; rm -f "$S/trying"; exit 0; }
+	load thermal-generic-adc
+	load d2s-charge dry_run=0
+	say "loaded"
+	;;
+watch)
+	[ -e "$S/trying" ] || exit 0
+	sleep "$WAIT"
+	rm -f "$S/trying"
+	sync
+	say "good"
+	;;
+stop) rm -f "$S/trying"; sync ;;
+on) rm -f "$S/off" "$S/trying"; sync; say "tried at the next start" ;;
+off) turn_off "switched off by hand"; say "from the next start" ;;
+status)
+	if [ -e /sys/module/d2s_charge ]; then say "loaded"; dmesg 2>/dev/null | grep 'dummy 1-0069' | tail -n 1; else say "not loaded"; fi
+	[ ! -e "$S/off" ] || say "off: $(cat "$S/off")"
+	[ ! -e "$S/trying" ] || say "on trial"
+	;;
+*) sed -n '2,7p' "$0"; exit 2 ;;
+esac

@@ -1,0 +1,15 @@
+[Unit]
+Description=The speakers, unless the last start with them failed
+After=local-fs.target systemd-udevd.service
+# set up before anything can play: the calibration is read once
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/d2s-sound start
+ExecStop=/usr/local/sbin/d2s-sound stop
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

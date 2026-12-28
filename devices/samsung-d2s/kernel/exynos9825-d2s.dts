@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
+/*
+ * Samsung Galaxy Note 10+ (d2s, SM-N975F), Exynos 9825.
+ *
+ * Tried on one phone (SM-N975F, board revision 24): picture, UFS, USB network,
+ * touch, S Pen, temperature sensors, graphics, Wi-Fi, speakers.
+ *
+ * On the Galaxy S10 tree (exynos9820-common.dtsi) of
+ * omnipha/linux-samsung-s10-exynos9820: Samsung's own trees for the 9820 and
+ * the 9825 give the same registers, interrupts and clocks. The board's pins
+ * are from Samsung's exynos9820-d2_*.dtsi (EUR OPEN 24); the memory banks
+ * from EithanAsulin/exynos-9825-mainline-linux, which boots on this phone.
+ *
+ * Nothing here sets the processors' voltage or frequency, or the charger:
+ * the S10's CPU voltage table is for a different chip (8 nm; this one is
+ * 7 nm).
+ */
+
+#include "exynos9820-common.dtsi"
+
+/ {
+	model = "Samsung Galaxy Note 10+ (SM-N975F)";
+	compatible = "samsung,d2s", "samsung,exynos9825", "samsung,exynos9820";
+	chassis-type = "handset";
+
+	aliases {
+		i2c0 = &hsi2c10;
+		i2c1 = &hsi2c45;
+	};
+
+	chosen {
+		framebuffer0: framebuffer@ca000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xca000000 (1440 * 3040 * 4)>;
+			width = <1440>;
+			height = <3040>;
+			stride = <(1440 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	/*
+	 * 4 of the phone's 12 GB. The last bank used ends at 0x900000000, below
+	 * both places the hypervisor is known to keep its early memory
+	 * (0x9fd800000 on 8 GB phones, 0xafc800000 on 12 GB ones): Linux
+	 * touching that resets the phone.
+	 */
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x3ab00000>,
+		      <0x0 0xc0000000 0x20000000>,
+		      <0x0 0xe1900000 0x1e700000>,
+		      <0x8 0x80000000 0x80000000>;
+	};
+
+	reserved-memory {
+		/* Samsung's ramdump area (sec_rdx_bootdev) */
+		sec-rdx-bootdev@880000000 {
+			reg = <0x8 0x80000000 0x0ad00000>;
+			no-map;
+		};
+	};
+
+	/* The Note 10+ has no Bixby key: gpa0-6 is Bluetooth's enable here. */
+	gpio-keys {
+		pinctrl-0 = <&key_volup &key_voldown &key_power>;
+		/delete-node/ key-wink;
+	};
+
+	/delete-node/ opp-table-0;
+	/delete-node/ opp-table-1;
+	/delete-node/ opp-table-2;
+};
+
+/delete-node/ &key_wink;
+
+/* --- no voltage, no frequency, no deep idle ------------------------------ */
+
+/*
+ * The power firmware (ACPM), for the temperature sensors and two supplies:
+ * touch, ldo19m (1.8 V) and ldo27m (3.0 V), the values of Samsung's
+ * exynos9820-d_input_common.dtsi. It is asked for no clock rate, and a supply
+ * that is not named here is one Linux may not change: all the others stay as
+ * the bootloader left them.
+ */
+&acpm_ipc {
+	/delete-property/ assigned-clocks;
+	/delete-property/ assigned-clock-rates;
+};
+
+/delete-node/ &ldo10m;
+/delete-node/ &ldo11m;
+/delete-node/ &ldo12m;
+/delete-node/ &ldo17m;
+/delete-node/ &ldo18m;
+/delete-node/ &ldo21m;
+/delete-node/ &ldo22m;
+
+&cpu0 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu1 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu2 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu3 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu4 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu5 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu6 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+&cpu7 {
+	/delete-property/ clocks;
+	/delete-property/ operating-points-v2;
+	/delete-property/ cpu-idle-states;
+};
+
+/* the processor clusters' own clocks */
+&cmu_cpucl0 { status = "disabled"; };
+&cmu_cpucl2 { status = "disabled"; };
+
+/* --- blocks this boot has no use for: left as they are --------------------- */
+
+&pd_npu0 { status = "disabled"; };
+&pd_npu1 { status = "disabled"; };
+&pd_dspm { status = "disabled"; };
+&pd_dsps { status = "disabled"; };
+&pd_g2d { status = "disabled"; };
+&pd_isphq { status = "disabled"; };
+&pd_isplp { status = "disabled"; };
+&pd_isppre { status = "disabled"; };
+&pd_iva { status = "disabled"; };
+&pd_mfc { status = "disabled"; };
+&pd_vts { status = "disabled"; };
+&pd_vra2 { status = "disabled"; };
+&cmu_mfc { status = "disabled"; };
+&cmu_g2d { status = "disabled"; };
+&sysmmu_mfc0 { status = "disabled"; };
+&sysmmu_mfc1 { status = "disabled"; };
+&sysmmu_g2d2 { status = "disabled"; };
+/* the bootloader's picture is being scanned out: its clocks and IOMMU stay */
+&cmu_dpu { status = "disabled"; };
+&sysmmu_dpu0 { status = "disabled"; };
+
+/* --- the charger: left as the bootloader set it (charge/ answers its watchdog) */
+
+&battery {
+	charge-full-design-microamp-hours = <4300000>;
+};
+
+&max77705_charger {
+	status = "disabled";
+};
+
+&hsi2c45 {
+	/delete-node/ fuel-gauge@36;
+};
+
+&max77705 {
+	/delete-node/ haptic;
+};
+
+/* gpg1-7: the vibration motor's boost, which stays off */
+/delete-node/ &vib_regulator;
+
+&pwm {
+	status = "disabled";
+};
+
+/* --- what is being tried --------------------------------------------------- */
+
+&usbdrd {
+	vdd10-supply = <&reg_dummy>;
+	vdd33-supply = <&reg_dummy>;
+};
+
+/* a computer on the other end, USB 2 only */
+&usbdrd_dwc3 {
+	dr_mode = "peripheral";
+	maximum-speed = "high-speed";
+};
+
+/* gear 2, as on the S10+: speed is for later */
+&ufs {
+	limit-hs-gear = <2>;
+};
+
+/*
+ * The S Pen: a Wacom W9020, apart from the touch panel. Addresses, pins,
+ * interrupts and the 3.2 V are from Samsung's exynos9825.dtsi,
+ * exynos9820-d_input_common.dtsi and exynos9820-d2_eur_open_24.dts.
+ */
+&soc {
+		usi09_i2c: usi@109100c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x109100c0 0x20>;
+			ranges;
+			clock-names = "pclk", "ipclk";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI09_I2C_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_USI09_I2C_IPCLK>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			samsung,sysreg = <&sysreg_peric1 0x1034>;
+			samsung,mode = <USI_MODE_I2C>;
+			samsung,clkreq-on;
+
+			hsi2c23: i2c@10910000 {
+				compatible = "samsung,exynosautov9-hsi2c";
+				reg = <0x10910000 0xc0>;
+				clock-names = "hsi2c", "hsi2c_pclk";
+				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI09_I2C_IPCLK>,
+					 <&cmu_peric1 CLK_GOUT_PERIC1_USI09_I2C_PCLK>;
+				interrupts = <GIC_SPI 421 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-0 = <&hsi2c23_bus>;
+				pinctrl-names = "default";
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/* its long side is x, counted from the bottom */
+				pen@56 {
+					compatible = "wacom,w9020";
+					reg = <0x56>;
+					interrupts-extended = <&gpa0 0 IRQ_TYPE_LEVEL_LOW>;
+					flash-mode-gpios = <&gpm22 0 GPIO_ACTIVE_HIGH>;
+					vdd-supply = <&pen_vdd>;
+					pinctrl-0 = <&pen_int>;
+					pinctrl-names = "default";
+					touchscreen-x-mm = <156>;
+					touchscreen-y-mm = <74>;
+					touchscreen-inverted-x;
+					touchscreen-swapped-x-y;
+				};
+			};
+		};
+
+		usi11_i2c: usi@109500c0 {
+			compatible = "samsung,exynos850-usi";
+			reg = <0x109500c0 0x20>;
+			ranges;
+			clock-names = "pclk", "ipclk";
+			clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI11_I2C_PCLK>,
+				 <&cmu_peric1 CLK_GOUT_PERIC1_USI11_I2C_IPCLK>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+			samsung,sysreg = <&sysreg_peric1 0x1044>;
+			samsung,mode = <USI_MODE_I2C>;
+			samsung,clkreq-on;
+
+			hsi2c27: i2c@10950000 {
+				compatible = "samsung,exynosautov9-hsi2c";
+				reg = <0x10950000 0xc0>;
+				clock-names = "hsi2c", "hsi2c_pclk";
+				clocks = <&cmu_peric1 CLK_GOUT_PERIC1_USI11_I2C_IPCLK>,
+					 <&cmu_peric1 CLK_GOUT_PERIC1_USI11_I2C_PCLK>;
+				interrupts = <GIC_SPI 425 IRQ_TYPE_LEVEL_HIGH>;
+				pinctrl-0 = <&hsi2c27_bus>;
+				pinctrl-names = "default";
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				/*
+				 * The display's power chip. Only the pen's own
+				 * output is named, so only that one can change.
+				 */
+				pmic@60 {
+					compatible = "samsung,s2dos05";
+					reg = <0x60>;
+
+					regulators {
+						pen_vdd: ldo3 {
+							regulator-name = "pen_vdd";
+							regulator-min-microvolt = <3200000>;
+							regulator-max-microvolt = <3200000>;
+						};
+					};
+				};
+			};
+		};
+};
+
+&pinctrl_peric1 {
+	hsi2c23_bus: hsi2c23-bus-pins {
+		samsung,pins = "gpp5-6", "gpp5-7";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+
+	hsi2c27_bus: hsi2c27-bus-pins {
+		samsung,pins = "gpg3-5", "gpg3-6";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_3>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+};
+
+&pinctrl_alive {
+	pen_int: pen-int-pins {
+		samsung,pins = "gpa0-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <EXYNOS7_PIN_DRV_LV1>;
+	};
+};
+
+/* --- the graphics chip, exactly as the bootloader left it (gpu.patch) ------ */
+
+/* No rate table and no firmware clock: nothing here can ask for another rate or
+ * voltage. Its drivers are modules, loaded by hand and not at boot. */
+/ {
+	gpu_boot_clk: clock-gpu-boot {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <156000000>;
+		clock-output-names = "gpu-boot";
+	};
+};
+
+&pd_embedded_g3d {
+	ztos,keep-boot-clock;
+};
+
+&gpu {
+	clocks = <&gpu_boot_clk>;
+	/delete-property/ operating-points-v2;
+	status = "okay";
+};
+
+/* --- a restart that was asked for goes back to ztOS ------------------------ */
+
+/* uniLoader tells the bootloader "recovery next" at every start, so a crash ends
+ * in TWRP. An orderly restart takes that back (Samsung's sec_reboot.c:
+ * SEC_RESET_REASON_UNKNOWN); a panic or the watchdog never gets here. */
+&pmu_system_controller {
+	reboot-mode {
+		mode-normal = <0x12345670>;
+	};
+};
+
+/* --- Wi-Fi: BCM4375 on PCIe, the same pins as the S10 ---------------------- */
+
+/* Its drivers are modules: the chip has no power until they are loaded. */
+/ {
+	wlan_pwr: regulator-wlan {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan_reg_on";
+		gpio = <&gpg0 5 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <200000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wlan_en>;
+	};
+};
+
+&pinctrl_peric0 {
+	wlan_en: wlan-en-pins {
+		samsung,pins = "gpg0-5";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+&pinctrl_fsys1 {
+	pcie0_clkreq: pcie0-clkreq-pins {
+		samsung,pins = "gpf2-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_2>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
+		samsung,pin-drv = <3>;
+	};
+
+	pcie0_perst: pcie0-perst-pins {
+		samsung,pins = "gpf2-2";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_OUTPUT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+		samsung,pin-drv = <3>;
+	};
+};
+
+&pcie_wifi {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pcie0_clkreq &pcie0_perst>;
+	reset-gpios = <&gpf2 2 GPIO_ACTIVE_LOW>;
+	vpcie-supply = <&wlan_pwr>;
+	status = "okay";
+};
+
+/* --- sound: two CS35L40 amplifiers, wired as on the S10 --------------------- */
+/*
+ * Checked against exynos9820-d2x_common.dtsi: the same bus, addresses, reset
+ * and interrupt pins, UAIF1 as DSP-A with an inverted bit clock. Nothing is
+ * powered at boot: s10-abox-session does it, when it is loaded.
+ */
+
+&pinctrl_cmgp {
+	amp_int: amp-int-pins {
+		samsung,pins = "gpm24-0";
+		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
+		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
+	};
+};
+
+&usi17 {
+	samsung,mode = <USI_MODE_I2C>;
+	status = "okay";
+};
+
+&hsi2c38 {
+	clock-frequency = <400000>;
+	pinctrl-0 = <&hsi2c38_bus &spk_amp_reset &rcv_amp_reset &amp_int>;
+	status = "okay";
+
+	speaker_amp: amplifier@40 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x40>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "Bottom";
+		VA-supply = <&reg_dummy>;
+		VP-supply = <&reg_dummy>;
+		cirrus,subsystem-id = "samsung-d2s";
+		interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gph1 1 GPIO_ACTIVE_HIGH>;
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <10>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <2>;
+		cirrus,gpio2-output-enable;
+	};
+
+	receiver_amp: amplifier@41 {
+		compatible = "cirrus,cs35l41";
+		reg = <0x41>;
+		#sound-dai-cells = <1>;
+		sound-name-prefix = "Receiver";
+		VA-supply = <&reg_dummy>;
+		VP-supply = <&reg_dummy>;
+		cirrus,subsystem-id = "samsung-d2s";
+		interrupts-extended = <&gpm24 0 IRQ_TYPE_LEVEL_LOW>;
+		reset-gpios = <&gph1 2 GPIO_ACTIVE_HIGH>;
+		cirrus,boost-type = <0>;
+		cirrus,boost-peak-milliamp = <4100>;
+		cirrus,boost-ind-nanohenry = <1000>;
+		cirrus,boost-cap-microfarad = <10>;
+		cirrus,asp-sdout-hiz = <3>;
+		cirrus,gpio2-src-select = <2>;
+		cirrus,gpio2-output-enable;
+	};
+};
+
+&soc {
+	audio-probe@18c00000 {
+		compatible = "samsung,exynos9820-aud-probe-test";
+		reg = <0x18c00000 0x8000>, <0x18c50000 0x10000>;
+		reg-names = "cmu", "abox";
+		clock-names = "top";
+		clocks = <&cmu_top CLK_DOUT_CMU_AUD_CPU>;
+		power-domains = <&pd_aud>;
+	};
+
+	abox-speaker-card {
+		compatible = "samsung,exynos9820-abox-s10-test";
+		samsung,amplifiers = <&speaker_amp &receiver_amp>;
+	};
+};
+
+/* --- the battery's temperature --------------------------------------------- */
+
+&exynos_adc {
+	status = "okay";
+};
+
+/ {
+	/* channel and table: battery_data_d2x_common.dtsi */
+	battery_thermistor: thermal-sensor-battery {
+		compatible = "generic-adc-thermal";
+		#thermal-sensor-cells = <0>;
+		io-channels = <&exynos_adc 4>;
+		io-channel-names = "sensor-channel";
+		temperature-lookup-table = <
+			(-20000) 3621 (-15000) 3546 (-10000) 3431 (-5000) 3321
+			0 3135 5000 2951 10000 2738 15000 2511
+			20000 2275 25000 2041 30000 1812 35000 1594
+			40000 1390 45000 1207 50000 1040 55000 893
+			60000 764 65000 652 70000 557 75000 474
+			80000 426 85000 368 90000 329>;
+	};
+
+	thermal-zones {
+		battery-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&battery_thermistor>;
+		};
+	};
+};

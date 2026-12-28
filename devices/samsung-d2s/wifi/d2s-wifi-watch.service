@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the phone keeps running with the Wi-Fi driver
+After=d2s-wifi.service
+
+[Service]
+ExecStart=/usr/local/sbin/d2s-wifi watch
+
+[Install]
+WantedBy=multi-user.target

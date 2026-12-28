@@ -1,0 +1,76 @@
+#!/bin/sh
+# The Note 10+'s Wi-Fi, with a safety catch like d2s-gpu's.
+#
+#   d2s-wifi start     load it | stop: an orderly shutdown
+#   d2s-wifi watch     a while later: still running, so it is good
+#   d2s-wifi on|off    try it again at the next start | never load it
+#   d2s-wifi status
+#
+# The firmware is Samsung's and stays on the phone: the first start copies it
+# from the phone's own VENDOR partition, which is only read. The driver picks
+# the NVRAM file by the code in the Wi-Fi chip (kernel/wifi.patch).
+S=${D2S_WIFI_STATE:-/var/lib/d2s-wifi}
+MODS=${D2S_WIFI_MODS:-/usr/local/lib/d2s-wifi/$(uname -r)}
+FW=${D2S_WIFI_FW:-/lib/firmware/brcm}/brcmfmac4375b1-pcie
+INSMOD=${D2S_WIFI_INSMOD:-insmod}
+WAIT=${D2S_WIFI_WAIT:-40}
+
+say() { echo "d2s-wifi: $*"; }
+turn_off() {
+	say "$1: off (sudo d2s-wifi on: try again)"
+	echo "$1" > "$S/off"
+	rm -f "$S/trying"
+	sync
+}
+
+firmware() {
+	[ ! -s "$FW.clm_blob" ] || return 0
+	dev=$(findfs PARTLABEL=vendor) || return 1
+	m=/run/d2s-vendor
+	mkdir -p "$m" "${FW%/*}"
+	mount -t ext4 -o ro,noload "$dev" "$m" || return 1
+	v=$m/firmware
+	ok=0
+	# code in the chip = Samsung's name for it (bcm4375_naming_table)
+	for p in 51-33:CS01_semco_b1 53-33:CS01_semco_b1 41-22:1rh_es41_b1 42-22:1rh_es42_b1 43-22:1rh_es43_b1; do
+		tr -d '\r' < "$v/nvram.txt_${p#*:}" > "$FW.module-${p%%:*}.txt" || ok=1
+	done
+	# the last one is what says that all of it is there
+	cp "$v/bcmdhd_sta.bin_b1" "$FW.bin" && [ $ok = 0 ] &&
+		cp "$v/bcmdhd_clm.blob" "$FW.clm_blob" || ok=1
+	umount "$m"
+	return $ok
+}
+
+mkdir -p "$S"
+case ${1:-status} in
+start)
+	if [ -e "$S/off" ]; then say "off: $(cat "$S/off")"; exit 0; fi
+	if [ -e "$S/trying" ]; then turn_off "the last start with it did not finish"; exit 0; fi
+	if [ ! -d "$MODS" ]; then say "no driver for this kernel"; exit 0; fi
+	firmware || { say "no firmware on this phone"; exit 0; }
+	echo 1 > "$S/trying"
+	sync
+	# the chip gets power from the last one, when its driver is ready
+	for m in brcmutil brcmfmac brcmfmac-wcc pcie-exynos9820; do
+		timeout 20 "$INSMOD" "$MODS/$m.ko" || { turn_off "$m does not load"; exit 0; }
+	done
+	say "loaded"
+	;;
+watch)
+	[ -e "$S/trying" ] || exit 0
+	sleep "$WAIT"
+	rm -f "$S/trying"
+	sync
+	say "good"
+	;;
+stop) rm -f "$S/trying"; sync ;;
+on) rm -f "$S/off" "$S/trying"; sync; say "tried at the next start" ;;
+off) turn_off "switched off by hand"; say "from the next start" ;;
+status)
+	if [ -e /sys/module/pcie_exynos9820 ]; then say "loaded"; else say "not loaded"; fi
+	[ ! -e "$S/off" ] || say "off: $(cat "$S/off")"
+	[ ! -e "$S/trying" ] || say "on trial"
+	;;
+*) sed -n '2,8p' "$0"; exit 2 ;;
+esac

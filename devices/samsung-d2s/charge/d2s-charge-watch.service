@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the phone keeps running with the charging driver
+After=d2s-charge.service
+
+[Service]
+ExecStart=/usr/local/sbin/d2s-charge watch
+
+[Install]
+WantedBy=multi-user.target
