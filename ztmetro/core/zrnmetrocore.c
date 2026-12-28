@@ -3500,6 +3500,9 @@ static void xdg_toplevel_configure(void *data, struct xdg_toplevel *xdg_toplevel
 			zmc.width = width;
 			zmc.height = height;
 			landscape = width > height;
+			if (zmg_ready()) {
+				zmg_size(width, height, zmc.scale);	/* (before anything is drawn: zmg_size) */
+			}
 		} else if (!test_turned) {
 			/* kept until it can be taken whole (xdg_surface_configure) */
 			resize_ask(width, height);
