@@ -15383,12 +15383,19 @@ static void perf_tell(const char *command) {
  * out of thirty, and goes again two seconds after the last press. */
 /* The audio outputs, for the banner's last row. pactl is asked in the
  * background, into $XDG_RUNTIME_DIR/ztos-outputs ("*|name|description" for the
- * default, "-|..." for the others), and the banner only reads that file, so
- * drawing never waits on PipeWire. */
+ * one that plays, "-|..." for the others), and the banner only reads that file,
+ * so drawing never waits on PipeWire. The sound engine (ztos-soundd) is not one
+ * to choose: it plays into one of the others, which it names in its state. Nor
+ * is a jack with nothing in it. */
 #define OUTPUTS_SH \
 	"d=$(pactl get-default-sink 2>/dev/null); f=$XDG_RUNTIME_DIR/ztos-outputs; " \
-	"pactl list sinks 2>/dev/null | awk -v d=\"$d\" '/^\\tName:/ { n = $2 } " \
-	"/^\\tDescription:/ { sub(/^\\tDescription: /, \"\"); print (n == d ? \"*\" : \"-\") \"|\" n \"|\" $0 }' " \
+	"[ \"$d\" != ztos-eq ] || d=$(sed -n 's/.*\"target\": \"\\([^\"]*\\)\".*/\\1/p' \"$XDG_RUNTIME_DIR/ztos-sound-state.json\"); " \
+	"LC_ALL=C pactl list sinks 2>/dev/null | awk -v d=\"$d\" '" \
+	"function put() { if (n != \"\" && n != \"ztos-eq\" && !(p != \"\" && (p in gone))) print (n == d ? \"*\" : \"-\") \"|\" n \"|\" t; n = p = \"\"; split(\"\", gone) } " \
+	"/^Sink #/ { put() } /^\\tName:/ { n = $2 } " \
+	"/^\\tDescription:/ { sub(/^\\tDescription: /, \"\"); t = $0 } " \
+	"/^\\t\\t.*, not available\\)/ { sub(/^\\t\\t/, \"\"); sub(/: .*/, \"\"); gone[$0] = 1 } " \
+	"/^\\tActive Port:/ { sub(/^\\tActive Port: /, \"\"); p = $0 } END { put() }' " \
 	"> \"$f.new\" && mv \"$f.new\" \"$f\""
 static void outputs_refresh(void) {
 	run_detached("sh", "-c", OUTPUTS_SH, NULL);
@@ -15415,8 +15422,10 @@ static int outputs_read(struct output_entry *out) {
 	return n;
 }
 
-/* This output: made the default, and what plays now moved to it. The name
- * reaches the shell as $0, never inside the command. */
+/* This output: made the default, and what plays now moved to it. With the
+ * sound engine up that is all it takes: it sees the default move, plays there
+ * and takes the default back. Its own stream must not be moved with the rest.
+ * The name reaches the shell as $0, never inside the command. */
 static void output_pick(struct zt_server *server, const char *to) {
 	struct output_entry out[MAX_OUTPUTS];
 	int n = outputs_read(out), pick = -1;
@@ -15427,8 +15436,9 @@ static void output_pick(struct zt_server *server, const char *to) {
 		outputs_refresh();	/* gone since it was drawn */
 		return;
 	}
-	run_detached("sh", "-c", "pactl set-default-sink \"$0\" && "
-		"pactl list short sink-inputs | cut -f1 | while read -r i; do pactl move-sink-input \"$i\" \"$0\"; done; "
+	run_detached("sh", "-c", "if pactl list short sinks | cut -f2 | grep -qx ztos-eq; then pactl set-default-sink \"$0\"; sleep 2; "
+		"else pactl set-default-sink \"$0\" && "
+		"pactl list short sink-inputs | cut -f1 | while read -r i; do pactl move-sink-input \"$i\" \"$0\"; done; fi; "
 		OUTPUTS_SH, out[pick].name);
 	/* the file says so in a moment; the banner says so now */
 	char path[256];
@@ -15473,9 +15483,8 @@ static int bt_charge(struct zt_server *server) {
 }
 
 /* Whether the banner has a headset's charge to show: the output's (cur, NULL
- * for none), or, when that is not Bluetooth, the connected one's. The sound
- * engine's own sink stands before the headset's, and a headset may be
- * connected while the speaker plays. */
+ * for none), or, when that is not Bluetooth, the connected one's: a headset
+ * may be connected while the speaker plays. */
 static bool bt_charge_shown(struct zt_server *server, const struct output_entry *cur) {
 	return bt_charge(server) >= 0 && (cur && output_is_bluetooth(cur) ? output_is_told(server, cur) :
 		server->bt_audio && server->bt_name[0]);

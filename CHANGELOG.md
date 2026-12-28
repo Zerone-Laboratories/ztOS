@@ -50,6 +50,9 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
 - While the screen turns, each bar's blur is renewed every fourth frame (#24).
 
 ### Fixed
+- The volume banner no longer offers the sound engine ("ztOS Sound") as an output: it
+  names what the engine plays into, and choosing another moves the engine there. A jack
+  with nothing in it is left out. The engine follows headphones as they come and go.
 - The 0.2.2 and 0.2.3 images still called themselves 0.2.0-BETA-1 in `os-release`
   and GSI 0.2.1 in ztOSIAL.
 - Settings > about showed fixed text ("SM-G960N starlte", "wlroots 0.20") whatever

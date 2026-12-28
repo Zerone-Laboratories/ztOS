@@ -101,6 +101,10 @@ devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
 sound/ztsound: sound/ztsound.c $(CORE_DEPS)
 	$(APP_BUILD) $(shell pkg-config --cflags json-c) -o $@ sound/ztsound.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs json-c)
 
+.PHONY: check-sound-outputs
+check-sound-outputs:
+	python3 sound/tests/outputs.py
+
 devices/ztdevices: devices/ztdevices.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devices/ztdevices.c $(CORE) $(APP_LIBS)
 

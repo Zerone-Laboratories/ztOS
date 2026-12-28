@@ -45,6 +45,7 @@ static void fake(const char *name) {
 
 #define BUDS "on=1\nconnected=soundcore Liberty 4 NC\nbattery=100\nstreaming=1\nmac=00:11:22:33:44:55\n"
 #define SPEAKER "alsa_output.platform-sound.HiFi__Speaker__sink|Built-in Audio Speaker\n"
+#define JACK "alsa_output.platform-sound.HiFi__Headphones__sink|Built-in Audio Headphones\n"
 #define BUDS_OUT "bluez_output.00_11_22_33_44_55.1|soundcore Liberty 4 NC\n"
 static void state(const char *buds, const char *outputs) {
 	put("ztos-bt", buds);
@@ -150,15 +151,15 @@ int main(int argc, char **argv) {
 	state("on=1\nconnected=Headphones\nbattery=55\nstreaming=0\nmac=00:11:22:33:44:55\n", "*|" BUDS_OUT "-|" SPEAKER);
 	draw("one-level");
 
-	/* a headset while the sound engine's sink, or the speaker, is the output:
-	 * its charge all the same, closed and opened */
+	/* a headset while something else is the output: its charge all the
+	 * same, closed and opened */
 #define OVER_EAR "on=1\nconnected=Philips TAH8506\nbattery=30\nstreaming=0\nmac=00:11:22:33:44:55\n"
 	s.volume_open = false;
-	state(OVER_EAR "audio=1\n", "*|ztos-eq|ztOS Sound\n-|" SPEAKER);
-	draw("engine");
+	state(OVER_EAR "audio=1\n", "*|" SPEAKER "-|" JACK);
+	draw("connected-only");
 	assert(banner_h(&s) == VOLUME_H + OUTPUT_H);
 	tap(100, VOLUME_H + 20);
-	draw("engine-open");
+	draw("connected-only-open");
 	assert(s.volume_open && s.volume_noise_y < 0 && s.volume_n_outs == 1);
 	assert(s.volume_outs_y == VOLUME_H + OUTPUT_H + BT_NAME_H + BT_PARTS_H + 14);
 	s.volume_open = false;
