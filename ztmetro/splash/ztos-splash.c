@@ -271,6 +271,7 @@ struct opts {
 	double demo_s;		/* --demo: how long (screen) or when (png) */
 	bool demo;
 	bool no_tree;
+	bool goodbye;
 	bool publish_only;	/* never touch the screen: only the tree file */
 	bool defaults;		/* no user config: the shell's default scale */
 	unsigned timeout_ms, stall_ms, lifetime_ms;
@@ -850,6 +851,7 @@ struct ctx {
 	double tree_top;	/* points */
 	int max_rows;
 	bool no_tree;
+	bool goodbye;
 
 	struct fbdev *fb;	/* the screen, or */
 	cairo_surface_t *image;	/* a picture (png, raw) */
@@ -1011,8 +1013,39 @@ static void paint_row(struct ctx *x, int i, const struct row *r) {
 	put(x, x->strip, y0, y0 + rh > x->ph ? x->ph - y0 : rh);
 }
 
+static void paint_goodbye(struct ctx *x) {
+	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, x->pw, x->ph);
+	cairo_t *cr = cairo_create(s);
+	cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+	cairo_paint(cr);
+	cairo_scale(cr, x->scale, x->scale);
+	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+	PangoLayout *layout = pango_cairo_create_layout(cr);
+	PangoFontDescription *desc = pango_font_description_from_string(
+		"Segoe UI Semilight, Selawik Semilight, Open Sans, sans-serif");
+	pango_font_description_set_absolute_size(desc, 29.8 * PANGO_SCALE);
+	pango_layout_set_font_description(layout, desc);
+	pango_font_description_free(desc);
+	pango_layout_set_text(layout, "goodbye", -1);
+	pango_layout_set_width(layout, (int)(x->w * PANGO_SCALE));
+	pango_layout_set_alignment(layout, PANGO_ALIGN_CENTER);
+	int tw, th;
+	pango_layout_get_pixel_size(layout, &tw, &th);
+	cairo_move_to(cr, 0.0, (x->h - th) / 2.0);
+	pango_cairo_show_layout(cr, layout);
+	g_object_unref(layout);
+	cairo_destroy(cr);
+	put(x, s, 0, x->ph);
+	cairo_surface_destroy(s);
+	x->prev_n = -1;
+}
+
 /* The whole screen: background and logo. The tree is drawn after. */
 static void paint_full(struct ctx *x) {
+	if (x->goodbye) {
+		paint_goodbye(x);
+		return;
+	}
 	cairo_surface_t *s = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, x->pw, x->ph);
 	cairo_t *cr = cairo_create(s);
 	set_grey(cr, x->c.bg);
@@ -1334,7 +1367,7 @@ static int run_screen(const struct opts *o) {
 		}
 	}
 
-	struct ctx x = { .pw = pw, .ph = ph, .fb = drawing ? &fb : NULL, .no_tree = o->no_tree };
+	struct ctx x = { .pw = pw, .ph = ph, .fb = drawing ? &fb : NULL, .no_tree = o->no_tree, .goodbye = o->goodbye };
 	ctx_layout(&x, &p, o->theme);
 	pub_dir(w.uid, w.gid);
 	pub_clear();
@@ -1488,8 +1521,8 @@ static int run_once(const struct opts *o) {
 	struct prefs p;
 	if (o->defaults) p = (struct prefs){ .size_step = 1.0f };
 	else read_prefs(w.home, &p);
-	struct ctx x = { .pw = pw, .ph = ph, .prev_n = -1 };
-	x.no_tree = o->no_tree || o->mode != M_PNG;
+	struct ctx x = { .pw = pw, .ph = ph, .prev_n = -1, .goodbye = o->goodbye };
+	x.no_tree = o->no_tree || o->goodbye || o->mode != M_PNG;
 	if (to_fb) x.fb = &fb;
 	else x.image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, pw, ph);
 	ctx_layout(&x, &p, o->theme);
@@ -1505,7 +1538,7 @@ static int run_once(const struct opts *o) {
 		}
 	}
 	paint_full(&x);
-	paint_tree(&x, now_ms());
+	if (!o->goodbye) paint_tree(&x, now_ms());
 
 	int status = 0;
 	if (o->mode == M_PNG) {
@@ -1541,7 +1574,7 @@ static int run_once(const struct opts *o) {
 static void usage(void) {
 	fputs("usage: ztos-splash [--boot | --demo SECONDS | --png FILE | --raw FILE | --restore]\n"
 	      "       [--publish-only] [--theme light|dark] [--size WxH] [--fb DEV] [--user NAME]\n"
-	      "       [--defaults] [--no-tree] [--timeout S] [--stall S] [--lifetime S] [--yield UNIT:S]...\n", stderr);
+	      "       [--defaults] [--no-tree] [--goodbye] [--timeout S] [--stall S] [--lifetime S] [--yield UNIT:S]...\n", stderr);
 }
 
 int main(int argc, char **argv) {
@@ -1555,6 +1588,7 @@ int main(int argc, char **argv) {
 		if (strcmp(a, "--boot") == 0) { o.mode = M_BOOT; takes = false; }
 		else if (strcmp(a, "--restore") == 0) { o.mode = M_RESTORE; takes = false; }
 		else if (strcmp(a, "--no-tree") == 0) { o.no_tree = true; takes = false; }
+		else if (strcmp(a, "--goodbye") == 0) { o.goodbye = true; o.no_tree = true; takes = false; }
 		else if (strcmp(a, "--publish-only") == 0) { o.publish_only = true; takes = false; }
 		else if (strcmp(a, "--defaults") == 0) { o.defaults = true; takes = false; }
 		else if (!v) { usage(); return 2; }
