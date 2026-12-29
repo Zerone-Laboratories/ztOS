@@ -40,6 +40,10 @@ gnome-keyring
 gcr
 gcr-4
 libsecret
+# other apps' "open" and "save as": the portal asks Files (ztfiles --portal),
+# and GTK's portal for the rest (portals.conf)
+xdg-desktop-portal
+xdg-desktop-portal-gtk
 playerctl
 noto-fonts
 noto-fonts-emoji
