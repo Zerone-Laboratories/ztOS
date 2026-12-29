@@ -1,0 +1,2 @@
+# Allow the ztOS session user (group clock/input) to arm RTC wakealarm for alarms.
+SUBSYSTEM=="rtc", KERNEL=="rtc0", ACTION=="add|change", RUN+="/bin/sh -c 'chgrp input /sys%p/wakealarm && chmod 0664 /sys%p/wakealarm'"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Alarms
+Comment=Windows Phone 8.1 Alarms
+Exec=ztalarms
+Terminal=false
+Type=Application
+Icon=ztalarms
+Categories=Utility;Clock;
