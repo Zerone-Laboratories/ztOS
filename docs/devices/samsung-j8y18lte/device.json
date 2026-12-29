@@ -1,0 +1,241 @@
+{
+  "id": "samsung-j8y18lte",
+  "name": "Samsung Galaxy J8 (2018)",
+  "maker": "Samsung",
+  "model": "SM-J810G",
+  "codename": "j8y18lte",
+  "maintainer": "Bestello",
+  "contact": "@Bestello (GitHub)",
+  "added": "2026-12-30",
+  "summary": "Runs ztOS 0.2.3-BETA-1.3 on mainline Linux 7.1.3-msm8953. All testing is done on top of lk2nd (not direct Samsung aboot boot). Working: AMS604RM01 AMOLED display, Zinitix touch, Adreno 506 GPU, Wi-Fi, Bluetooth (+ A2DP AAC), TFA9896 speaker, all 3 cameras in ztCamera (via libcamerasrc + included patches), SM5708 battery/charging, flashlight, vibration, sensors (j8-sensord), and QMI modem registration (no VoLTE/IMS).",
+  "photo": "photo.jpg",
+  "photo_caption": "",
+  "specs": [
+    [
+      "SoC",
+      "Qualcomm Snapdragon 450 (SDM450)"
+    ],
+    [
+      "CPU",
+      "8× ARM Cortex-A53 (up to 1.80 GHz)"
+    ],
+    [
+      "GPU",
+      "Adreno 506 (freedreno, OpenGL ES 3.1)"
+    ],
+    [
+      "RAM",
+      "4 GB"
+    ],
+    [
+      "Storage",
+      "64 GB eMMC"
+    ],
+    [
+      "Display",
+      "6.0″ Super AMOLED 720×1480 (AMS604RM01, 60 Hz)"
+    ],
+    [
+      "Battery",
+      "3500 mAh"
+    ],
+    [
+      "Kernel",
+      "Linux 7.1.3-msm8953 (mainline, v7.1.3-r0)"
+    ],
+    [
+      "Bootloader",
+      "lk2nd-msm8953 (chainloaded from Samsung aboot; not direct boot)"
+    ],
+    [
+      "Released",
+      "2018"
+    ]
+  ],
+  "install": {
+    "markdown": "> **Important:** All testing on `SM-J810G` (`j8y18lte`, Rev03 `board-id <8 3>`) is done on top of **`lk2nd`**, **not** direct boot from Samsung `aboot`.\n>\n> **Safety:** Never write, erase, or format `efs`, `modemst1`, `modemst2`, `fsg`, `fsc`, `persist`, `persistent`, or `vendor`. Keep `rmtfs` strictly read-only (`-r`).\n\n## 1. Prerequisites\n\n- Unlocked `SM-J810G` bootloader (`verifiedbootstate=orange`) and a full backup of `efs`, `modemst1`, `modemst2`, `fsg`, `fsc`, `persist`, `persistent`, `boot`, and `recovery`.\n- Host tools: `git`, `curl`, `make`, LLVM/Clang (`aarch64`), `arm-none-eabi-gcc`, `fastboot`, `podman`/`distrobox` (rootful Arch container with `qemu-aarch64` `binfmt_misc` for rootfs builds).\n- Extracted proprietary firmware from your own device (not included in the repo): `Tfa9896.cnt`, `a530_*`, `wcnss`, and `modem` blobs under `out/firmware/`.\n\n## 2. Build `lk2nd`, kernel, and rootfs\n\n```sh\ngit clone https://github.com/Bestello/j8_ztos.git j8_ztos && cd j8_ztos\nscripts/fetch-mainline-sources.sh\nlk2nd/build-lk2nd.sh\nkernel/build-kernel.sh\n```\n\nBuild the ztOS rootfs with the `devices/samsung-j8y18lte/` layer inside a rootful Arch distrobox:\n\n```sh\nsudo bash scripts/build-rootfs.sh\n```\n\nFor properly exposed camera auto-exposure, apply `devices/samsung-j8y18lte/libcamera-j8y18lte-helpers.patch` to `libcamera v0.7.2`, build `ipa_soft_simple.so` (`-Dpipelines=simple -Dipas=simple`), and place it at `out/camera/ipa_soft_simple.so` before running `build-rootfs.sh`. `devices/samsung-j8y18lte/ztcamera-libcamera.patch` is applied automatically by `layer.sh`.\n\n## 3. Boot via `lk2nd` (not direct boot)\n\n1. Flash `lk2nd` to `boot` (`mmcblk0p25`) and boot into `lk2nd` fastboot.\n2. Keep `extlinux` + `Image.gz-dtb` + `sdm450-samsung-j8y18lte.dtb` on `cache` (`mmcblk0p43`, ext2) pointing at `userdata` (`mmcblk0p46`).\n3. Flash the sparse rootfs image to `userdata` (`mmcblk0p46`) — never touch `vendor` (`mmcblk0p41`) or EFS/modem partitions.\n4. Log in over USB networking (`172.16.42.1`, NCM+ACM on `7000000.usb`).\n5. Optionally expand the filesystem to fill `userdata`: `sudo resize2fs /dev/mmcblk0p46`.\n6. To enable app auto-rotate, add `rotation = on` to `~/.config/ztmetro/config` and reload with `pkill -HUP -x ztmetro`.\n\n*Note: On the test unit with a broken physical power button, Volume Down is mapped to `KEY_POWER` and `panic=10 oops=panic` is kept enabled.*"
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": "via lk2nd only (not direct boot); extlinux on mmcblk0p43 -> userdata mmcblk0p46"
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": "AMS604RM01 720×1480 60 Hz; LP11 soft sleep/wake workaround"
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "working",
+      "notes": "51-step AID (5..183 cd/m²)"
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "working",
+      "notes": "Adreno 506 (freedreno, GLES 3.1)"
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": "Zinitix BT532"
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "working",
+      "notes": "test unit has broken power button; Vol Down mapped to KEY_POWER"
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "working",
+      "notes": "gpio-vibrator (tlmm 132)"
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "working",
+      "notes": "SM5708 PMIC/charger/fuel gauge"
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "partial",
+      "notes": "j8-sleepd s2idle enabled; blocked while charging (sm5708)"
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "working",
+      "notes": "wcn3620 (19.2 MHz XO)"
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "working",
+      "notes": "wcn3620; RFCOMM + A2DP AAC verified"
+    },
+    {
+      "category": "Network",
+      "feature": "Mobile data",
+      "status": "untested",
+      "notes": "QMI/ModemManager up; data session not verified yet"
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "working",
+      "notes": "7000000.usb (NCM+ACM, 172.16.42.1)"
+    },
+    {
+      "category": "Modem",
+      "feature": "SIM and signal",
+      "status": "working",
+      "notes": "q6v5_mss + rmtfs -r + j8-modem-bridge (BSNL 40472 registered)"
+    },
+    {
+      "category": "Modem",
+      "feature": "SMS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "Calls",
+      "status": "untested",
+      "notes": "2G/3G CS only; no VoLTE/IMS (MPSS exposes no QMI IMSA/IMSS/IMSP)"
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "working",
+      "notes": "TFA9896 + S16LE; WirePlumber disables alsa:compressed (comprC0)"
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "untested",
+      "notes": "3.5 mm jack untested; BT A2DP AAC working"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "working",
+      "notes": "stk3013 via j8-sensord"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "partial",
+      "notes": "lis2ds12 mount-matrix verified; no gyroscope; ztmetro needs rotation = on"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "working",
+      "notes": "stk3013 via j8-sensord (near_level=17)"
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "working",
+      "notes": "s5k2p6sx 16MP, s5k3p8sp 16MP, sr556 5MP via libcamerasrc + gain/ztcamera patches; zc533 AF and flash sync pending"
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "working",
+      "notes": "0.2.3-BETA-1.3"
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztOSIAL (ztos-ial test)",
+      "status": "working",
+      "notes": "ztos-ial check passes"
+    },
+    {
+      "category": "Hardware",
+      "feature": "Flashlight",
+      "status": "working",
+      "notes": "SM5708 rear torch (white:torch) and front flash (white:flash-1)"
+    }
+  ],
+  "notes": [
+    "All tests were performed on top of lk2nd-msm8953 (chainloaded from Samsung aboot), not direct boot.",
+    "Board revision tested: SM-J810G SWA INS Rev03 (qcom,msm-id <338 0>, qcom,board-id <8 3>).",
+    "No hardware RGB notification LED (front selfie flash only).",
+    "libcamera 0.7.2 pipewire-libcamera hits pipeline_handler.cpp:398 assert on s5k3p8sp stop(); ztcamera-libcamera.patch uses gst-launch-1.0 libcamerasrc directly to avoid crashing WirePlumber.",
+    "pacman -Syu will overwrite patched ipa_soft_simple.so and /usr/local/bin/ztcamera until packaged or held."
+  ]
+}
