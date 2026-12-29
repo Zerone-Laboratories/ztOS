@@ -1,0 +1,246 @@
+{
+  "id": "xiaomi-oxygen",
+  "name": "Mi Max 2",
+  "maker": "Xiaomi",
+  "model": "",
+  "codename": "oxygen",
+  "maintainer": "ampersanda",
+  "contact": "lucky@ampersanda.dev",
+  "added": "2026-12-27",
+  "summary": "Experimental port based on the Mi A2 Lite port by Noxyntious. It boots with lk2nd and the mainline msm8953 kernel. The screen, touch, Wi-Fi and charging work. The speaker, cameras and flashlight do not work yet. Calls, SMS and mobile data were never tested because there was no SIM in the phone. Tested on one phone.",
+  "photo": "photo.jpg",
+  "photo_caption": "",
+  "specs": [
+    [
+      "SoC",
+      "Qualcomm Snapdragon 625 (MSM8953)"
+    ],
+    [
+      "CPU",
+      "8x Cortex-A53 up to 2.02 GHz"
+    ],
+    [
+      "GPU",
+      "Adreno 506 (freedreno)"
+    ],
+    [
+      "RAM",
+      "4 GB"
+    ],
+    [
+      "Storage",
+      "64 GB eMMC"
+    ],
+    [
+      "Display",
+      "6.44″ IPS LCD 1080×1920"
+    ],
+    [
+      "Battery",
+      "5300 mAh"
+    ],
+    [
+      "Kernel",
+      "linux-postmarketos-qcom-msm8953 7.1.3 (mainline)"
+    ],
+    [
+      "Released",
+      "2017"
+    ]
+  ],
+  "install": {
+    "markdown": "> **This erases the phone.** `lk2nd` replaces the boot partition and ztOS replaces userdata. The recovery partition is not changed.\n\nThis port is experimental. Do not use it on a phone you need every day.\n\n## What you need\n\n- A Mi Max 2 with an unlocked bootloader\n- A computer with an ARM64 processor, Podman and about 40 GB of free space\n- `git`, `rsync`, `fastboot` and a USB data cable\n- The phone charged above 50%\n- A backup of your files and all partitions\n\n## 1. Get the port\n\n```sh\ngit clone https://github.com/ampersanda/ztos-xiaomi-oxygen.git\ncd ztos-xiaomi-oxygen\n./setup.sh\n```\n\nThis downloads the sources at the commits used for this port. It prints `ready` at the end.\n\n## 2. Build ztOS\n\nDownload the Arch Linux ARM base and its signature then check the signature before you build.\n\n```sh\nmkdir -p dl\ncurl -L -o dl/ArchLinuxARM-aarch64-latest.tar.gz http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz\ncurl -L -o dl/ArchLinuxARM-aarch64-latest.tar.gz.sig http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz.sig\ngpg --verify dl/ArchLinuxARM-aarch64-latest.tar.gz.sig\n```\n\nTo log in with an SSH key put your public key in `keys/id_ed25519.pub` first. Then build:\n\n```sh\n./build.sh\n```\n\nThe images are saved in `out/`. The tested build ran on an Apple Silicon Mac with a slightly different script.\n\n## 3. Unlock the bootloader\n\nUse Xiaomi's Mi Unlock tool. Unlocking erases the phone and Xiaomi may make you wait before it works.\n\n## 4. Install ztOS\n\n1. Turn the phone off.\n2. Hold Volume Down and Power until the fastboot screen appears.\n3. Connect the USB cable and find the serial number:\n\n```sh\nfastboot devices\n```\n\n4. Flash the phone. The script checks that it is a Mi Max 2 and asks you to type `erase`:\n\n```sh\n./flash.sh SERIAL\n```\n\n## 5. Start ztOS\n\nThe phone restarts by itself. Startup takes about a minute.\n\nThe user is `alarm` and the password is `alarm`. SSH is on so change the password with `passwd` before you join Wi-Fi.\n\n## If something goes wrong\n\n| What you see | What to do |\n|---|---|\n| `flash.sh` says it is not a Mi Max 2 in Xiaomi's fastboot | Restart the phone with Volume Down and Power then try again |\n| Android in Waydroid never finishes starting | Add the settings from `waydroid.cfg.example` then run `waydroid upgrade -o` |\n| No sound | The speaker does not work yet |"
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": "About 66 seconds without a SIM"
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": "Tianma R63350"
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "partial",
+      "notes": "Balanced mode stops at 1.40 GHz of 2.02 GHz"
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "partial",
+      "notes": "Turns on. Pairing was not tested"
+    },
+    {
+      "category": "Network",
+      "feature": "Mobile data",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "working",
+      "notes": "ssh alarm@172.16.42.1"
+    },
+    {
+      "category": "Modem",
+      "feature": "SIM and signal",
+      "status": "untested",
+      "notes": "No SIM in the phone"
+    },
+    {
+      "category": "Modem",
+      "feature": "SMS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "Calls",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "broken",
+      "notes": "The amplifier has no driver yet"
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "broken",
+      "notes": "No sensor drivers yet"
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "partial",
+      "notes": "Boots with a changed drawing setting but it is slow and runs out of memory"
+    },
+    {
+      "category": "Software",
+      "feature": "ztOSIAL (ztos-ial test)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (ATL)",
+      "status": "partial",
+      "notes": "F-Droid opens. WhatsApp 2.27.1.71 crashes with the bundled version"
+    },
+    {
+      "category": "Camera",
+      "feature": "Flashlight",
+      "status": "broken",
+      "notes": "No driver yet"
+    }
+  ],
+  "notes": [
+    {
+      "title": "Android in Waydroid never finishes starting",
+      "text": "The default drawing mode hangs on the Adreno 506. Set debug.renderengine.backend to threaded and leave ro.hardware.vulkan empty in waydroid.cfg."
+    },
+    {
+      "title": "No swap in the image",
+      "text": "The phone can stop responding when Android sets itself up in Waydroid. Turn on zram before you use it."
+    }
+  ]
+}
