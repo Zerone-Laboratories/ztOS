@@ -114,6 +114,7 @@ enum action {
 	ACT_BT_DEVICE,		/* arg: which device: pair, connect or disconnect it */
 	ACT_BT_FORGET,		/* arg: which device */
 	ACT_BT_SCAN,
+	ACT_BT_MODE,		/* arg: which noise control of the earbuds */
 	ACT_BT_MENU,		/* an item of a held device's menu */
 	ACT_BT_MENU_CLOSE,
 	ACT_COLUMNS,
@@ -2198,7 +2199,8 @@ static int wifi_menu_items(const struct network *n, const char *items[3]) {
 	return count;
 }
 
-/* ---- Bluetooth (bluetoothctl; the controller is bluetooth/README.md's) ------ */
+/* ---- Bluetooth (through ztos-bt-state, which is BlueZ's agent for as long as
+ * the session runs; the controller is bluetooth/README.md's) ------------------ */
 
 #define MAX_BT 24
 struct bt_device {
@@ -2212,21 +2214,35 @@ static struct {
 	char status[120];
 } bt;
 
-/* "yes|no", then "@devices" and one "MAC|name|paired|connected|icon" each */
-#define BT_QUERY "p=$(bluetoothctl show 2>/dev/null | sed -n 's/.*Powered: //p'); echo \"${p:-no}\"; " \
-	"echo @devices; bluetoothctl devices 2>/dev/null | while read -r _ mac name; do " \
-	"i=$(bluetoothctl info \"$mac\" 2>/dev/null); " \
-	"echo \"$mac|$name|$(echo \"$i\" | sed -n 's/.*Paired: //p')|$(echo \"$i\" | sed -n 's/.*Connected: //p')|" \
-	"$(echo \"$i\" | sed -n 's/.*Icon: //p')\"; done"
+/* "yes|no", then "@devices" and one "MAC|name|paired|connected|icon" each; a
+ * command before it may answer "error: why" first */
+#define BT_QUERY "ztos-bt-state list"
+#define BT_SEARCH "ztos-bt-state search >/dev/null"
 static FILE *bt_pipe;
 static char bt_buf[8192];
 static size_t bt_len;
+static char bt_next[512];	/* asked for while another was running */
+static void bt_refresh(const char *first);
+
+/* BlueZ's reasons, as a person would say them. */
+static const char *bt_reason(const char *why) {
+	if (strstr(why, "not found")) return "It was not found. Is it still in pairing mode?";
+	if (strstr(why, "page-timeout") || strstr(why, "Host is down") || strstr(why, "ConnectionAttemptFailed")) {
+		return "It did not answer. Is it on, and near?";
+	}
+	if (strstr(why, "uthentication") || strstr(why, "ejected")) return "It refused. Put it in pairing mode and try again.";
+	return "That did not work. Try again.";
+}
 
 static void bt_parse(char *text) {
 	bool devices = false;
 	bt.n = 0;
 	for (char *line = strtok(text, "\n"); line; line = strtok(NULL, "\n")) {
-		if (strcmp(line, "@devices") == 0) {
+		if (strncmp(line, "error: ", 7) == 0) {
+			snprintf(bt.status, sizeof(bt.status), "%s", bt_reason(line + 7));
+		} else if (strcmp(line, "ok") == 0) {
+			bt.status[0] = 0;
+		} else if (strcmp(line, "@devices") == 0) {
 			devices = true;
 		} else if (!devices) {
 			bt.on = strncmp(line, "yes", 3) == 0;
@@ -2271,12 +2287,22 @@ static void bt_ready(int fd, void *data) {
 	bt_parse(bt_buf);
 	bt.loading = false;
 	zmc_busy(false);
+	if (bt_next[0]) {
+		char next[sizeof(bt_next)];
+		snprintf(next, sizeof(next), "%s", bt_next);
+		bt_next[0] = 0;
+		bt_refresh(next);
+	}
 	zmc_redraw();
 }
 
-/* Ask again, after running `first` (a shell command, or NULL). */
+/* Ask again, after running `first` (a shell command, or NULL). One at a time:
+ * a tap while another runs waits for it, and is not lost. */
 static void bt_refresh(const char *first) {
-	if (bt_pipe) return;
+	if (bt_pipe) {
+		if (first) snprintf(bt_next, sizeof(bt_next), "%s", first);
+		return;
+	}
 	char command[2048];
 	snprintf(command, sizeof(command), "%s%s" BT_QUERY, first ? first : "", first ? "; " : "");
 	bt_pipe = popen(command, "r");
@@ -2284,7 +2310,7 @@ static void bt_refresh(const char *first) {
 	bt_len = 0;
 	bt.loading = true;
 	zmc_watch_fd(fileno(bt_pipe), bt_ready, NULL);
-	if (zmc.page == PAGE_BLUETOOTH) {
+	if (zmc.page == PAGE_BLUETOOTH && first) {
 		zmc_busy(true);	/* (the hub's line fills in by itself) */
 	}
 }
@@ -2312,19 +2338,56 @@ static void bt_summary(char *out, size_t size) {
 	snprintf(out, size, "on");
 }
 
-/* The connected device's battery, as ztos-bt-state has it (-1: not said). */
-static int bt_battery(void) {
-	char path[256], line[64];
+/* What ztos-bt-state knows of the connected device: its battery, and for
+ * earbuds it can talk to each side's, the case's and the noise control
+ * (-1 and "": not said). */
+struct bt_more {
+	int battery, left, right, box;
+	char mac[18], charging[4], mode[16];
+};
+static struct bt_more bt_more(void) {
+	struct bt_more m = { .battery = -1, .left = -1, .right = -1, .box = -1 };
+	char path[256], line[160];
 	const char *runtime = getenv("XDG_RUNTIME_DIR");
 	snprintf(path, sizeof(path), "%s/ztos-bt", runtime ? runtime : "/tmp");
 	FILE *f = fopen(path, "r");
-	int battery = -1;
 	while (f && fgets(line, sizeof(line), f)) {
-		if (strncmp(line, "battery=", 8) == 0 && line[8] >= '0' && line[8] <= '9') battery = atoi(line + 8);
+		line[strcspn(line, "\n")] = 0;
+		char *value = strchr(line, '=');
+		if (!value) continue;
+		*value++ = 0;
+		int number = isdigit((unsigned char)*value) ? atoi(value) : -1;
+		if (strcmp(line, "battery") == 0) m.battery = number;
+		else if (strcmp(line, "left") == 0) m.left = number;
+		else if (strcmp(line, "right") == 0) m.right = number;
+		else if (strcmp(line, "case") == 0) m.box = number;
+		else if (strcmp(line, "mac") == 0) snprintf(m.mac, sizeof(m.mac), "%.17s", value);
+		else if (strcmp(line, "charging") == 0) snprintf(m.charging, sizeof(m.charging), "%.3s", value);
+		else if (strcmp(line, "mode") == 0) snprintf(m.mode, sizeof(m.mode), "%.15s", value);
 	}
 	if (f) fclose(f);
-	return battery;
+	return m;
 }
+
+/* "Left 80%, right 100%, case 60%", and which of them charge */
+static void bt_levels(const struct bt_more *m, char *out, size_t size) {
+	size_t n = 0;
+	const struct { const char *name; int level; bool charging; } part[] = {
+		{ "left", m->left, strchr(m->charging, 'l') != NULL },
+		{ "right", m->right, strchr(m->charging, 'r') != NULL },
+		{ "case", m->box, false },
+	};
+	out[0] = 0;
+	for (int i = 0; i < 3; i++) {
+		if (part[i].level < 0 || n >= size) continue;
+		n += (size_t)snprintf(out + n, size - n, "%s%s %d%%%s", n ? ", " : "", part[i].name, part[i].level,
+			part[i].charging ? " (charging)" : "");
+	}
+	if (out[0]) out[0] = (char)toupper((unsigned char)out[0]);
+}
+
+static const char *const BT_MODES[] = { "noise", "transparency", "normal" };
+static const char *const BT_MODE_NAMES[] = { "noise cancelling", "transparency", "off" };
 
 static int bt_menu = -1;	/* the device whose menu is open, or -1 */
 
@@ -2339,21 +2402,28 @@ static double draw_bluetooth(cairo_t *cr) {
 	if (!bt.on) {
 		return y;
 	}
-	y += zmc_text(cr, "Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for "
+	bool in_use = false;
+	for (int i = 0; i < bt.n; i++) in_use |= bt.dev[i].connected;
+	y += zmc_text(cr, in_use ? "Now discoverable as \"ztOS Bluetooth Device\"." :
+		"Now discoverable as \"ztOS Bluetooth Device\". Your phone is searching for "
 		"Bluetooth devices.", FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 18;
 	if (bt.status[0]) {
 		zmc_set_rgb(cr, ACCENTS[app.accent].color);
 		y += zmc_text(cr, bt.status, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 14;
 	}
-	int battery = bt_battery();
+	struct bt_more more = bt_more();
+	bool any_connected = false;
 	double menu_at = -1;
 	for (int i = 0; i < bt.n; i++) {
 		struct bt_device *d = &bt.dev[i];
 		zmc_fg(cr);
 		zmc_text_line(cr, d->name, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
-		char line[64];
-		if (d->connected && battery >= 0) {
-			snprintf(line, sizeof(line), "Connected, battery %d%%", battery);
+		char line[64], levels[96] = "";
+		bool told = d->connected && strcmp(d->mac, more.mac) == 0;
+		any_connected |= d->connected;
+		if (told) bt_levels(&more, levels, sizeof(levels));
+		if (told && more.battery >= 0 && !levels[0]) {
+			snprintf(line, sizeof(line), "Connected, battery %d%%", more.battery);
 		} else {
 			snprintf(line, sizeof(line), "%s", d->connected ? "Connected" : d->paired ? "Not connected" :
 				"Tap to pair");
@@ -2369,6 +2439,33 @@ static double draw_bluetooth(cairo_t *cr) {
 			menu_at = y + 60;
 		}
 		y += 70;
+		if (levels[0]) {
+			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+			zmc_text(cr, levels, FONT_REGULAR, 14, MARGIN, y - 16, 0);
+			y += 20;
+		}
+		if (told && more.mode[0]) {
+			/* the three of them, the one in use in the accent colour */
+			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+			zmc_text(cr, "Noise control", FONT_REGULAR, 14, MARGIN, y - 2, 0);
+			double x = MARGIN;
+			for (int m = 0; m < 3; m++) {
+				double w = zmc_text_width(BT_MODE_NAMES[m], FONT_SEMILIGHT, 18);
+				if (strcmp(more.mode, BT_MODES[m]) == 0) {
+					zmc_set_rgb(cr, ACCENTS[app.accent].color);
+				} else {
+					zmc_fg(cr);
+				}
+				zmc_text_line(cr, BT_MODE_NAMES[m], FONT_SEMILIGHT, 18, x, y + 20, w + 8);
+				zmc_add_hit(x - 8, y + 10, w + 16, 44, ACT_BT_MODE, m);
+				x += w + 26;
+			}
+			y += 66;
+		}
+	}
+	if (any_connected) {
+		/* not by itself while something is connected: see ztos-bt-state */
+		y = zmc_button(cr, MARGIN, y + 6, 130, "search", ACT_BT_SCAN, 0) + 12;
 	}
 	if (bt.n == 0) {
 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
@@ -2383,10 +2480,21 @@ static double draw_bluetooth(cairo_t *cr) {
 	return y + 20;
 }
 
-/* While the page is open: look again every 15 s (8 s of searching). */
+/* The list at once, for --render. */
+static void bt_load(void) {
+	FILE *f = popen(BT_QUERY, "r");
+	if (!f) return;
+	bt_buf[fread(bt_buf, 1, sizeof(bt_buf) - 1, f)] = 0;
+	pclose(f);
+	bt_parse(bt_buf);
+}
+
+/* While the page is open: the list every 3 s, and every 15 s a search (of 8 s,
+ * which ztos-bt-state leaves out while a device is connected). */
 static void bt_tick(void) {
-	if (zmc.page == PAGE_BLUETOOTH && bt.on && bt_menu < 0) {
-		bt_refresh("bluetoothctl --timeout 8 scan on >/dev/null 2>&1");
+	static int ticks;
+	if (zmc.page == PAGE_BLUETOOTH && bt_menu < 0 && !bt_pipe) {
+		bt_refresh(bt.on && ++ticks % 5 == 0 ? BT_SEARCH : NULL);
 	}
 }
 
@@ -3744,7 +3852,7 @@ static void activate(int action, int arg) {
 		bt.on = !bt.on;
 		bt.status[0] = 0;
 		bt_refresh(bt.on ? "bluetoothctl power on >/dev/null 2>&1; bluetoothctl discoverable on >/dev/null 2>&1; "
-			"bluetoothctl --timeout 8 scan on >/dev/null 2>&1" :
+			"sleep 1; " BT_SEARCH :
 			"bluetoothctl power off >/dev/null 2>&1");
 		break;
 	case ACT_BT_MENU_CLOSE:
@@ -3758,10 +3866,17 @@ static void activate(int action, int arg) {
 		return;
 	}
 	case ACT_BT_SCAN:
-		snprintf(bt.status, sizeof(bt.status), "searching for 10 seconds…");
-		bt_refresh("bluetoothctl --timeout 10 scan on >/dev/null 2>&1");
+		snprintf(bt.status, sizeof(bt.status), "searching…");
+		bt_refresh("ztos-bt-state search force | sed 's/^error: in use$/ok/'; sleep 8");
 		zmc_redraw();
 		break;
+	case ACT_BT_MODE: {
+		if (arg < 0 || arg > 2) break;
+		char cmd[96];
+		snprintf(cmd, sizeof(cmd), "ztos-bt-state mode %s; sleep 1", BT_MODES[arg]);
+		bt_refresh(cmd);
+		break;
+	}
 	case ACT_BT_DEVICE:
 	case ACT_BT_FORGET: {
 		if (arg < 0 || arg >= bt.n || !bt_mac_ok(bt.dev[arg].mac)) break;
@@ -3771,16 +3886,14 @@ static void activate(int action, int arg) {
 			snprintf(cmd, sizeof(cmd), "bluetoothctl remove %s >/dev/null 2>&1", d->mac);
 			snprintf(bt.status, sizeof(bt.status), "forgot %.60s", d->name);
 		} else if (d->connected) {
-			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1", d->mac);
+			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1; echo ok", d->mac);
 			snprintf(bt.status, sizeof(bt.status), "disconnecting %.60s…", d->name);
 		} else if (d->paired) {
-			snprintf(cmd, sizeof(cmd), "bluetoothctl connect %s >/dev/null 2>&1", d->mac);
+			snprintf(cmd, sizeof(cmd), "ztos-bt-state connect %s", d->mac);
 			snprintf(bt.status, sizeof(bt.status), "connecting to %.60s…", d->name);
 		} else {
 			/* headsets pair with "just works": no code to compare */
-			snprintf(cmd, sizeof(cmd), "bluetoothctl --agent NoInputNoOutput pair %s >/dev/null 2>&1 && "
-				"bluetoothctl trust %s >/dev/null 2>&1 && bluetoothctl connect %s >/dev/null 2>&1",
-				d->mac, d->mac, d->mac);
+			snprintf(cmd, sizeof(cmd), "ztos-bt-state pair %s", d->mac);
 			snprintf(bt.status, sizeof(bt.status), "pairing with %.60s…", d->name);
 		}
 		bt_refresh(cmd);
@@ -4437,8 +4550,8 @@ static void arrived(int page) {
 		/* found by others while it is open, and looking for them */
 		bt.status[0] = 0;
 		bt_menu = -1;
-		bt_refresh("bluetoothctl discoverable on >/dev/null 2>&1; bluetoothctl --timeout 8 scan on >/dev/null 2>&1");
-		zmc_every(15000, bt_tick);
+		bt_refresh("bluetoothctl discoverable on >/dev/null 2>&1; " BT_SEARCH);
+		zmc_every(3000, bt_tick);
 	} else if (page == PAGE_MAIN) {
 		bt_refresh(NULL);	/* the hub's line says whether it is on */
 	}
@@ -4507,6 +4620,7 @@ static int render_to_file(const char *name, const char *path) {
 				wifi_load();
 			}
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
+			if (pages[i].page == PAGE_BLUETOOTH) bt_load();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
 			if (pages[i].page == PAGE_DROIDLOOM) droidloom_load();
