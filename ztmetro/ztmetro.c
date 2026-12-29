@@ -219,8 +219,26 @@ static int nav_h = NAV_BAR_H;
 #define STATUS_IN_MS	150	/* a status icon growing from its middle */
 #define STATUS_OUT_MS	70	/* and going: a frame or two, as on the phone */
 #define VOLUME_MAX	30
-#define CARD_SCALE	0.6f	/* a card against the app at full size */
-#define CARD_GAP	18
+#define CARD_W_FRAC	0.54f	/* WP 8.1 card width: 54% of screen width */
+#define CARD_H_FRAC	0.54f	/* WP 8.1 card height: 54% of screen height (~23% top/bottom margin) */
+#define CARD_GAP_FRAC	0.034f	/* WP 8.1 gap between cards: ~3.4% of screen width */
+#define CARD_FOOTER_GAP	11.0f	/* app icon+name footer below card */
+#define CARD_ICON_PT	32.0f	/* square accent tile inside footer */
+#define CARD_CLOSE_PT	34.0f	/* WP 8.1 circular close button diameter */
+#define CARD_CLOSE_INSET 11.0f	/* inset inside top-right corner of app card */
+#define CARD_CLOSE_RING	2.75f	/* crisp white circular border */
+#define CARD_CLOSE_PRESS_SHADE 0.85f	/* WP 8.1 pressed close button brightness (~85%) */
+#define CARD_BG_SHADE	0.78f	/* darkened accent backdrop (~75-80% brightness) */
+#define CARD_DROP_THRESH 90.0f	/* downward drag threshold to dismiss */
+#define CARD_DROP_FLICK	0.70f	/* downward flick velocity threshold (pt/ms) */
+#define CARD_GAP_MS	250	/* WP 8.1 ease-out cubic gap-close slide */
+#define CARD_GAP_DELAY_L 0	/* immediate slide: no hold pause after card exits */
+#define CARD_GAP_DELAY_R 0	/* immediate slide: no hold pause after card exits */
+#define CARD_CLOSE_DROP_MS 220	/* WP 8.1 X-button downward exit duration */
+#define SW_OPEN_MS	320	/* WP 8.1 Recents open (app -> carousel): ~320ms exp ease-out */
+#define SW_SHUFFLE_1_MS	200	/* WP 8.1 shuffle 1 slot to rightmost position */
+#define SW_SHUFFLE_MS	230	/* WP 8.1 shuffle 2+ slots to rightmost position */
+#define SW_ZOOM_MS	380	/* WP 8.1 tap-back-in zoom S-curve: ~380ms */
 #define SWITCH_MS	260
 #define MAX_KEYS	48
 #define MAX_ANIMS	96
@@ -443,6 +461,7 @@ struct zt_anim {
 	bool rev_ease;			/* that ease-out run backwards in time (an ease-in): animate_rev */
 	float overshoot;		/* >0: a back-ease-out, past the target then back */
 	float wplog;			/* >0: Windows Phone's Log(weight) interpolation */
+	bool sw_zoom_curve;		/* WP 8.1 Recents zoom-in S-curve: bezier(0.42, 0.0, 0.15, 1.0) */
 	bool queued;			/* set off after another on the same value: starts from where that left it */
 };
 
@@ -656,6 +675,20 @@ struct zt_server {
 	int rot_tw, rot_th;	/* its pixels */
 	bool rot_tex_failed;	/* no texture or no copy here: every turn is instant */
 	struct zt_toplevel *rot_wait;	/* ROT_FREEZE: the app in front, being laid out anew */
+	GLuint sw_snap_tex;	/* cached Start frame for fast switcher open/close fades */
+	int sw_tw, sw_th, sw_orient;
+	bool sw_snap_ok;
+	bool sw_snap_attempted;
+	bool sw_snap_failed;
+	GLuint start_card_tex;	/* persistent Start snapshot for rightmost Recents card */
+	int start_card_w, start_card_h;
+	int start_card_orient;
+	bool start_card_ok;
+	bool start_card_dirty;
+	bool start_card_failed;
+	bool last_frame_start_clean;	/* true iff output->last_submitted is Start at rest with no turn/flip */
+	int last_frame_start_w, last_frame_start_h;
+	int last_frame_start_orient;
 	struct wl_event_source *rot_timer;	/* ROT_FREEZE: how long it is waited for */
 	struct wl_event_source *rot_recheck;	/* a turn held back: looked at again (rot_waiting) */
 	struct wl_event_source *rot_prep_timer;	/* the landscape photo and rot_tex, made while idle */
@@ -814,17 +847,43 @@ struct zt_server {
 	bool ringing;		/* ztphone: an incoming call is ringing ("ringing on|off") */
 	bool ring_silenced;	/* power has silenced it once: power is its own again */
 
-	/* app switcher: the apps as a row of cards, newest on the right */
+	/* app switcher: WP 8.1 carousel, oldest on left, newest app then Start on right */
 	bool switcher;
 	float switch_t;			/* 0 the app at full size, 1 cards */
 	float switch_x;			/* which card is in the middle; fractions while dragged */
 	float switch_v, switch_to;	/* let go: cards per ms, and the card it is settling on */
 	bool switch_moving;
 	struct zt_toplevel *cards[MAX_CARDS];
+	struct zt_toplevel *card_title_of[MAX_CARDS];
+	bool card_title_light[MAX_CARDS];
+	uint32_t card_title_accent[MAX_CARDS];
+	int card_title_w;
 	struct zt_layer card_title[MAX_CARDS];
+	struct zt_layer card_start_title;
+	uint32_t card_start_accent;
+	int card_start_w;
+	struct zt_layer card_close_btn;
+	struct zt_layer card_close_btn_pressed;
+	int card_close_scale;
+	uint32_t card_close_accent;
+	bool card_close_pressed;
+	int card_close_press_slot;
+	struct zt_layer sw_status_layer;	/* white status bar for light-theme Recents */
+	unsigned sw_status_gen;
 	int n_cards;
-	int drop_card;			/* the one being pulled down to close, or -1 */
-	float drop;
+	int drop_card;			/* the one being pulled down / exiting to close, or -1 */
+	float drop;			/* >= 0 downward offset (negative rubber-band upward) */
+	bool drop_closing;		/* animating down off bottom edge before closing app */
+	int sw_pick_card;		/* visual slot being shuffled/zoomed on tap, or -1 */
+	int sw_phase;			/* 0 idle, 1 SW_SHUFFLING (move to rightmost), 2 SW_ZOOMING */
+	bool sw_closing;		/* true while shuffling or zooming 1 -> 0 */
+	int sw_order[MAX_CARDS + 1];	/* visual slot -> item id (0..n_cards-1 app, n_cards = Start) */
+	int sw_start_pos;		/* visual slot holding Start (0..n_cards) */
+	int sw_start_rank;		/* 0 = Start rightmost (MRU), 1 = 1 app newer than Start, ... */
+	float sw_shuf_t;		/* 0..1 progress of shuffle-to-rightmost phase */
+	float sw_shuf_from[MAX_CARDS + 1];	/* starting visual X (pt) per new visual slot during shuffle */
+	int sw_gap_from;		/* >= 0: slots >= shift +gap; < 0: slots < -gap_from-1 shift -gap */
+	float sw_gap_t;			/* 0..1 linear progress -> ease-out cubic remaining offset */
 	int wifi_bars;			/* -1 no link, else 0..3 */
 	/* the modem, as ztoscorenetworkingd reports it (/run/ztoscorenetworking/status) */
 	bool cell_known;		/* there is a report at all */
@@ -1995,6 +2054,36 @@ static void animate_at(struct zt_server *server, float *value, float to,
 	}
 }
 
+/* Exact cubic-bezier(0.42, 0.0, 0.15, 1.0) S-curve measured from WP 8.1 Recents zoom-in:
+ * gentle start, snappy sweep through 0.35-0.60, smooth long tail to full screen. */
+static float sw_zoom_bezier(float x) {
+	if (x <= 0.0f) return 0.0f;
+	if (x >= 1.0f) return 1.0f;
+	const float x1 = 0.42f, x2 = 0.15f;
+	const float cx = 3.0f * x1, bx = 3.0f * (x2 - x1) - cx, ax = 1.0f - cx - bx;
+	float u = x;
+	for (int k = 0; k < 5; k++) {
+		float f = ((ax * u + bx) * u + cx) * u - x;
+		float df = (3.0f * ax * u + 2.0f * bx) * u + cx;
+		if (fabsf(df) < 1e-5f) break;
+		u -= f / df;
+		if (u < 0.0f) u = 0.0f;
+		if (u > 1.0f) u = 1.0f;
+	}
+	/* y1 = 0.0, y2 = 1.0 -> by = 3.0, ay = -2.0 -> smoothstep-like y(u) = u*u*(3-2*u) */
+	return u * u * (3.0f - 2.0f * u);
+}
+
+static void animate_sw_zoom(struct zt_server *server, float *value, float to, uint32_t duration) {
+	animate(server, value, to, duration, 0, false);
+	for (int i = 0; i < MAX_ANIMS; i++) {
+		if (server->anims[i].active && server->anims[i].value == value) {
+			server->anims[i].sw_zoom_curve = true;
+			break;
+		}
+	}
+}
+
 /* Like animate(), on Windows Phone's Log(weight) curve: fast, then slower
  * and slower to a standstill (uixrender.dll; Log 10 lifts a pressed tile) */
 static void animate_wplog(struct zt_server *server, float *value, float to, uint32_t duration,
@@ -2074,6 +2163,7 @@ static bool anims_step(struct zt_server *server, uint32_t now) {
 			e = a->linear ? t : (1.0f - powf(2.0f, -10.0f * t)) / (1.0f - 1.0f / 1024.0f);
 			if (a->rev_ease) e = 1.0f - (1.0f - powf(2.0f, -10.0f * (1.0f - t))) / (1.0f - 1.0f / 1024.0f);
 			if (a->wplog > 0.0f) e = wp_log(t, a->wplog);
+			if (a->sw_zoom_curve) e = sw_zoom_bezier(t);
 		}
 		*a->value = a->from + (a->to - a->from) * e;
 		running = true;
@@ -3303,6 +3393,16 @@ static void layer_draw(struct zt_server *server, struct zt_layer *layer, float x
 	mat_identity(m);
 	mat_translate(m, x, y);
 	mat_scale(m, layer->w, layer->h);
+	quad(server, GL_TEXTURE_2D, layer->tex, m, alpha, true, false,
+		(float)layer->pw / layer->tw, (float)layer->ph / layer->th);
+}
+
+static void layer_draw_scaled(struct zt_server *server, struct zt_layer *layer,
+		float x, float y, float scale, float alpha) {
+	float m[16];
+	mat_identity(m);
+	mat_translate(m, x, y);
+	mat_scale(m, layer->w * scale, layer->h * scale);
 	quad(server, GL_TEXTURE_2D, layer->tex, m, alpha, true, false,
 		(float)layer->pw / layer->tw, (float)layer->ph / layer->th);
 }
@@ -8337,6 +8437,7 @@ static bool shell_in_motion(struct zt_server *server) {
 }
 
 static void draw_status(struct zt_server *server);
+static void sw_status_bake(struct zt_server *server);
 static uint64_t shade_panel_sig(struct zt_server *server);
 static int shade_later_fired(void *data);
 static bool shade_pulling(struct zt_server *server);
@@ -8411,6 +8512,9 @@ static void draw_status(struct zt_server *server) {
 		server->st_recording = false;
 	}
 	zt_buffer_show(server, &server->status_layer, buffer, cr, server->width, STATUS_H);
+	if (server->switcher && shell_light(server) && !retro_on(server)) {
+		sw_status_bake(server);
+	}
 	if (!retro_on(server) && (server->orient != 0 || server->rot_phase != ROT_IDLE)) {
 		status_clock2_bake(server);	/* turned: the clock as two lines */
 	}
@@ -11036,6 +11140,35 @@ static void show_toplevel(struct zt_server *server, struct zt_toplevel *toplevel
     bg_reload();
     if (toplevel) toplevel->background_hidden = false;
 	struct zt_toplevel *t, *previous = server->shown;
+	if (!previous && toplevel && !server->locked && !server->switcher && server->switch_t <= 0.001f &&
+			server->last_frame_start_clean) {
+		server->start_card_dirty = true;
+	}
+	/* Track Start's MRU position in Recents: going to Start moves it rightmost (rank 0);
+	 * switching to an app pushes Start left by 1 (up to n open apps) when not already top. */
+	if (!toplevel) {
+		server->sw_start_rank = 0;
+	} else if (toplevel != previous) {
+		int apps_above = 0;
+		bool seen_prev = false;
+		wl_list_for_each(t, &server->toplevels, link) {
+			if (!t->mapped || t->background_hidden || t->waydroid_boot || !t->commit_ms) continue;
+			const char *tid = t->xdg_toplevel->app_id;
+			if (tid && !strcmp(tid, "Waydroid")) continue;
+			if (t == toplevel) {
+				seen_prev = true;
+				break;
+			}
+			apps_above++;
+		}
+		if (!previous) {
+			/* Leaving Start directly for an app: Start sits right behind that app */
+			server->sw_start_rank = 1;
+		} else if (!seen_prev || apps_above >= server->sw_start_rank) {
+			/* Bringing an older app (behind Start) to front pushes Start left by 1 */
+			server->sw_start_rank++;
+		}
+	}
 	/* the phone coming to the front: what it covers is its call's backdrop */
 	if (toplevel && toplevel != previous && toplevel->xdg_toplevel->app_id &&
 			!strcmp(toplevel->xdg_toplevel->app_id, "ztphone")) {
@@ -11554,7 +11687,11 @@ static void show_next_app(struct zt_server *server) {
 	}
 }
 
-/* ---- the app switcher ------------------------------------------------------ */
+/* ---- the app switcher (WP 8.1 1:1) ---------------------------------------- */
+
+static int app_item_index(struct zt_server *server, struct zt_toplevel *t);
+static const char *app_display_name(struct zt_server *server, struct zt_toplevel *t);
+static void card_close(struct zt_server *server, struct zt_toplevel *gone);
 
 /* Put a value where it should be now, whatever was moving it. */
 static void snap(struct zt_server *server, float *value, float to) {
@@ -11562,25 +11699,262 @@ static void snap(struct zt_server *server, float *value, float to) {
 	animate(server, value, to, 1, 0, true);
 }
 
+static void switcher_accent_rgb(struct zt_server *server, float shade, float rgb[3]) {
+	uint32_t c = server->accent;
+	rgb[0] = ((c >> 16) & 0xff) / 255.0f * shade;
+	rgb[1] = ((c >> 8) & 0xff) / 255.0f * shade;
+	rgb[2] = (c & 0xff) / 255.0f * shade;
+}
+
+static void card_dims(struct zt_server *server, float *w, float *h, float *gap) {
+	float vw = (float)view_w(server), vh = (float)view_h(server);
+	*w = vw * CARD_W_FRAC;
+	*h = vh * CARD_H_FRAC;
+	*gap = vw * CARD_GAP_FRAC;
+}
+
+static void card_close_btn_bake_one(struct zt_server *server, struct zt_layer *out, bool pressed) {
+	double d = CARD_CLOSE_PT;
+	double ring = CARD_CLOSE_RING;
+	double cx = d * 0.5, cy = d * 0.5;
+	double r = (d - ring) * 0.5 - 0.5;
+	double shade = pressed ? CARD_CLOSE_PRESS_SHADE : 1.0;
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, d, d, &cr);
+	if (pressed) {
+		float ar[3];
+		switcher_accent_rgb(server, CARD_CLOSE_PRESS_SHADE, ar);
+		cairo_set_source_rgb(cr, ar[0], ar[1], ar[2]);
+	} else {
+		cairo_set_source_rgb(cr, 0.0, 0.0, 0.0);
+	}
+	cairo_arc(cr, cx, cy, r, 0, 2.0 * M_PI);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, shade, shade, shade);
+	cairo_set_line_width(cr, ring);
+	cairo_arc(cr, cx, cy, r, 0, 2.0 * M_PI);
+	cairo_stroke(cr);
+	/* crisp centered X */
+	double half = 6.2;
+	cairo_set_line_width(cr, 2.5);
+	cairo_set_line_cap(cr, CAIRO_LINE_CAP_SQUARE);
+	cairo_move_to(cr, cx - half, cy - half);
+	cairo_line_to(cr, cx + half, cy + half);
+	cairo_move_to(cr, cx + half, cy - half);
+	cairo_line_to(cr, cx - half, cy + half);
+	cairo_stroke(cr);
+	zt_buffer_show(server, out, buffer, cr, d, d);
+}
+
+static void card_close_btn_bake(struct zt_server *server) {
+	int sc_key = (int)lroundf(server->scale * 100.0f);
+	if (!server->card_close_btn.tex || server->card_close_scale != sc_key) {
+		card_close_btn_bake_one(server, &server->card_close_btn, false);
+	}
+	if (!server->card_close_btn_pressed.tex || server->card_close_scale != sc_key ||
+			server->card_close_accent != server->accent) {
+		card_close_btn_bake_one(server, &server->card_close_btn_pressed, true);
+		server->card_close_accent = server->accent;
+	}
+	server->card_close_scale = sc_key;
+}
+
+static void card_footer_bake(struct zt_server *server, struct zt_layer *out,
+		struct zt_toplevel *card, float card_w) {
+	double h = CARD_ICON_PT;
+	double icon = CARD_ICON_PT;
+	double w = fmaxf(card_w, (float)icon + 80.0f);
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, w, h, &cr);
+	/* Primary system accent square tile (100% brightness, pops over 78% backdrop) */
+	set_rgb(cr, server->accent);
+	cairo_rectangle(cr, 0, 0, icon, icon);
+	cairo_fill(cr);
+	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+	const char *label = "Start";
+	if (card) {
+		int j = app_item_index(server, card);
+		char key[80] = "";
+		if (j >= 0) {
+			label = app_display_name(server, card);
+			snprintf(key, sizeof(key), "@%s", server->items[j].key);
+		} else {
+			const char *id = app_name(card);
+			label = app_display_name(server, card);
+			/* Fallback to Start tile matching command (e.g. ztsettings -> Settings/@ztsettings) */
+			for (int k = 0; k < server->n_tiles; k++) {
+				if (!strcmp(server->tiles[k].command, id) ||
+						(card->launch_command[0] && !strcmp(server->tiles[k].command, card->launch_command))) {
+					label = server->tiles[k].label;
+					snprintf(key, sizeof(key), "%s", server->tiles[k].icon);
+					break;
+				}
+			}
+			if (!key[0]) {
+				snprintf(key, sizeof(key), "@%s", id);
+			}
+		}
+		draw_glyph(server, cr, key, label, icon * 0.5, icon * 0.5, icon * 0.62);
+	} else {
+		draw_ztos_logo(cr, icon * 0.5, icon * 0.5, icon * 0.60);
+	}
+	double tx = icon + 10.0;
+	double size = 16.5;
+	cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+	draw_text(cr, label, FONT_SEMILIGHT, size, tx, (h - size * 1.25) * 0.5, w - tx, 0, false);
+	zt_buffer_show(server, out, buffer, cr, w, h);
+}
+
+static void sw_status_bake(struct zt_server *server) {
+	if (!shell_light(server) || retro_on(server) || server->width <= 0) {
+		return;
+	}
+	if (server->sw_status_layer.tex && server->sw_status_gen == server->status_gen) {
+		return;
+	}
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, server->width, STATUS_H, &cr);
+	/* Forced white glyphs (themed = false) over darkened accent backdrop */
+	status_row(server, cr, false, true, false, -1);
+	zt_buffer_show(server, &server->sw_status_layer, buffer, cr, server->width, STATUS_H);
+	server->sw_status_gen = server->status_gen;
+}
+
+enum { SW_IDLE = 0, SW_SHUFFLING = 1, SW_ZOOMING = 2 };
+
+static inline bool sw_slot_is_start(struct zt_server *server, int slot) {
+	return slot >= 0 && slot <= server->n_cards && server->sw_order[slot] == server->n_cards;
+}
+
+static inline int sw_slot_item(struct zt_server *server, int slot) {
+	if (slot < 0 || slot > server->n_cards) {
+		return -1;
+	}
+	return server->sw_order[slot];
+}
+
+static void sw_order_rebuild(struct zt_server *server) {
+	int n = server->n_cards;
+	if (server->sw_start_rank < 0) server->sw_start_rank = 0;
+	if (server->sw_start_rank > n) server->sw_start_rank = n;
+	int start_slot = n - server->sw_start_rank;
+	int app = 0;
+	for (int s = 0; s <= n; s++) {
+		if (s == start_slot) {
+			server->sw_order[s] = n;	/* Start sentinel */
+		} else {
+			server->sw_order[s] = app++;
+		}
+	}
+	server->sw_start_pos = start_slot;
+}
+
+static void card_place_box(struct zt_server *server, int slot, float t,
+		float *x, float *y, float *cw, float *ch);
+
+/* Phase 2 of WP 8.1 tap-back-in: card at rightmost slot `slot` zooms into full screen
+ * on the measured WP 8.1 S-curve (~380ms) while its status bar slides under the live bar. */
+static void switcher_begin_zoom(struct zt_server *server, int slot) {
+	int item = sw_slot_item(server, slot);
+	if (item == server->n_cards) {
+		if (server->shown) {
+			show_toplevel(server, NULL);
+		}
+		server->leaving = NULL;
+		anim_stop(server, &server->app_angle);
+		anim_stop(server, &server->app_alpha);
+		snap(server, &server->start_t, 0.0f);
+	} else if (item >= 0 && item < server->n_cards) {
+		struct zt_toplevel *t = server->cards[item];
+		if (t != server->shown) {
+			show_toplevel(server, t);
+			/* no turnstile: the card itself is the way in */
+			snap(server, &server->start_t, 1.0f);
+			snap(server, &server->app_angle, 0.0f);
+			snap(server, &server->app_alpha, 1.0f);
+		} else if (server->osk_terminal) {
+			osk_show(server, true);
+		}
+	}
+	server->sw_pick_card = slot;
+	server->sw_phase = SW_ZOOMING;
+	server->sw_closing = true;
+	snap(server, &server->sw_shuf_t, 1.0f);
+	server->sw_snap_ok = false;	/* render live destination underneath, never stale snapshot */
+	snap(server, &server->switch_x, (float)slot);
+	animate_sw_zoom(server, &server->switch_t, 0.0f, SW_ZOOM_MS);
+}
+
+/* Exact 1:1 WP 8.1 selection: ANY tapped card (left, center, or right) shuffles over
+ * all cards to its right into the RIGHTMOST slot (n_cards) while those cards slide left
+ * underneath it to preserve MRU order, then zooms straight to full screen. */
+static void switcher_select_card(struct zt_server *server, int slot) {
+	int last = server->n_cards;
+	if (slot < 0 || slot > last) {
+		slot = last;
+	}
+	server->switcher = false;
+	server->drop_closing = false;
+	server->drop_card = -1;
+	server->card_close_pressed = false;
+	server->card_close_press_slot = -1;
+	snap(server, &server->drop, 0.0f);
+	server->switch_moving = false;
+	server->sw_closing = true;
+	bool need_shuffle = (slot != last) || fabsf(server->switch_x - (float)last) > 0.02f;
+	if (!need_shuffle) {
+		switcher_begin_zoom(server, last);
+		return;
+	}
+	/* Capture every card's exact visual screen X before reordering to MRU rightmost. */
+	float old_x[MAX_CARDS + 1];
+	for (int s = 0; s <= last; s++) {
+		float cx, cy, cw, ch;
+		card_place_box(server, s, 1.0f, &cx, &cy, &cw, &ch);
+		old_x[s] = cx;
+	}
+	/* Move picked card to rightmost slot (last); keep others packed left in relative order. */
+	int old_order[MAX_CARDS + 1];
+	for (int s = 0; s <= last; s++) {
+		old_order[s] = server->sw_order[s];
+	}
+	int w = 0;
+	for (int s = 0; s <= last; s++) {
+		if (s == slot) continue;
+		server->sw_order[w] = old_order[s];
+		server->sw_shuf_from[w] = old_x[s];
+		if (server->sw_order[w] == last) server->sw_start_pos = w;
+		w++;
+	}
+	server->sw_order[last] = old_order[slot];
+	server->sw_shuf_from[last] = old_x[slot];
+	if (server->sw_order[last] == last) server->sw_start_pos = last;
+	server->sw_pick_card = last;
+	server->sw_phase = SW_SHUFFLING;
+	snap(server, &server->switch_t, 1.0f);
+	snap(server, &server->switch_x, (float)last);
+	server->sw_shuf_t = 0.0f;
+	int dist = last - slot;
+	uint32_t shuf_ms = (dist >= 2) ? SW_SHUFFLE_MS : SW_SHUFFLE_1_MS;
+	animate(server, &server->sw_shuf_t, 1.0f, shuf_ms, 0, true);
+}
+
 static void switcher_close(struct zt_server *server) {
 	if (!server->switcher) {
 		return;
 	}
-	server->switcher = false;
-	for (int i = 0; i < server->n_cards; i++) {
-		if (server->cards[i] == server->shown) {
-			server->switch_moving = false;
-		animate(server, &server->switch_x, (float)i, SWITCH_MS, 0, false);
+	int target_slot = server->sw_start_pos; /* Start card if no app shown */
+	for (int s = 0; s <= server->n_cards; s++) {
+		int item = server->sw_order[s];
+		if (item >= 0 && item < server->n_cards && server->cards[item] == server->shown) {
+			target_slot = s;
+			break;
 		}
 	}
-	animate(server, &server->switch_t, 0.0f, SWITCH_MS, 0, false);
-	if (server->shown && server->osk_terminal) {
-		osk_show(server, true);
-	}
+	switcher_select_card(server, target_slot);
 }
 
-/* Holding the Start button: every open app as a card, the one in front in
- * the middle and the older ones off to its left. */
+/* Holding the Start button: MRU order left-to-right (oldest -> newest, Start at its MRU rank). */
 static void switcher_open(struct zt_server *server) {
 	if (server->switcher) {
 		return;
@@ -11595,73 +11969,151 @@ static void switcher_open(struct zt_server *server) {
 		snap(server, &server->cf_x, 0.0f);
 		return;
 	}
-	server->n_cards = 0;
+	if (!server->shown && server->last_frame_start_clean) {
+		server->start_card_dirty = true;
+	}
+	/* Collect open apps (wl_list is newest-first), reverse so oldest app is at 0
+	 * and newest app is at n_cards-1. Start is placed according to sw_start_rank. */
+	struct zt_toplevel *tmp[MAX_CARDS];
+	int count = 0;
 	struct zt_toplevel *t;
 	wl_list_for_each(t, &server->toplevels, link) {
-		/* A recents card must show a real window. Skip anything with no
-		 * drawn buffer yet (commit_ms == 0): the Waydroid boot surface, and
-		 * a background task Android re-maps behind Start after a force-stop,
-		 * which would otherwise list as a blank card. The container's own
-		 * "Waydroid" UI is not an app either. */
 		const char *tid = t->xdg_toplevel->app_id;
 		if (t->mapped && !t->background_hidden && !t->waydroid_boot && t->commit_ms &&
-				!(tid && !strcmp(tid, "Waydroid")) && server->n_cards < MAX_CARDS) {
-			server->cards[server->n_cards++] = t;
+				!(tid && !strcmp(tid, "Waydroid")) && count < MAX_CARDS) {
+			tmp[count++] = t;
 		}
 	}
-	if (server->n_cards == 0) {
-		return;	/* nothing is open */
+	server->n_cards = count;
+	for (int i = 0; i < count; i++) {
+		server->cards[i] = tmp[count - 1 - i];
 	}
+	if (!server->shown) {
+		server->sw_start_rank = 0;
+	}
+	sw_order_rebuild(server);
 	osk_show(server, false);
-	double w = area_w(server) * CARD_SCALE;
+	float cw, ch, gap;
+	card_dims(server, &cw, &ch, &gap);
+	int wi = (int)lroundf(cw);
+	bool light = shell_light(server);
+	card_close_btn_bake(server);
 	for (int i = 0; i < server->n_cards; i++) {
-		cairo_t *cr;
-		struct zt_buffer *buffer = zt_buffer_create(server, w, 24, &cr);
-		/* on the switcher's backdrop, which is the theme's background */
-		double ink = shell_light(server) ? 0 : 1;
-		cairo_set_source_rgb(cr, ink, ink, ink);
-		const char *label = app_name(server->cards[i]);
-        if (server->cards[i]->android_runtime) {
-            char command[256];
-            bool waydroid = !strncmp(label, "waydroid.", 9);
-            android_window_command(server, waydroid ? label + 9 : label,
-                waydroid ? "waydroid" : "atl", command, sizeof(command));
-			for (int j = 0; j < server->n_items; j++) {
-				if (!strcmp(server->items[j].command, command)) {
-					label = server->items[j].name;
-					break;
-				}
-			}
+		if (server->card_title_of[i] == server->cards[i] && server->card_title[i].tex &&
+				server->card_title_accent[i] == server->accent &&
+				server->card_title_light[i] == light && server->card_title_w == wi) {
+			continue;
 		}
-		draw_text(cr, label, FONT_SEMILIGHT, 15, 0, 0, w, 24, false);
-		zt_buffer_show(server, &server->card_title[i], buffer, cr, w, 24);
+		card_footer_bake(server, &server->card_title[i], server->cards[i], cw);
+		server->card_title_of[i] = server->cards[i];
+		server->card_title_light[i] = light;
+		server->card_title_accent[i] = server->accent;
 	}
+	server->card_title_w = wi;
+	if (!server->card_start_title.tex || server->card_start_accent != server->accent ||
+			server->card_start_w != wi) {
+		card_footer_bake(server, &server->card_start_title, NULL, cw);
+		server->card_start_accent = server->accent;
+		server->card_start_w = wi;
+	}
+	sw_status_bake(server);
 	server->switcher = true;
 	server->drop_card = -1;
-	server->drop = 0;
+	server->drop_closing = false;
+	server->card_close_pressed = false;
+	server->card_close_press_slot = -1;
+	server->sw_pick_card = -1;
+	server->sw_phase = SW_IDLE;
+	server->sw_closing = false;
+	snap(server, &server->sw_shuf_t, 1.0f);
+	snap(server, &server->drop, 0.0f);
+	server->sw_gap_from = 0;
+	snap(server, &server->sw_gap_t, 1.0f);
 	server->switch_moving = false;
-	snap(server, &server->switch_x, 0.0f);	/* the list has the newest first */
-	animate(server, &server->switch_t, 1.0f, SWITCH_MS, 0, false);
-	wlr_log(WLR_INFO, "switcher: %d apps", server->n_cards);
+	/* Focus the rightmost active item (current app or Start). */
+	float focus = (float)server->sw_start_pos;
+	if (server->shown) {
+		for (int s = 0; s <= server->n_cards; s++) {
+			int item = server->sw_order[s];
+			if (item >= 0 && item < server->n_cards && server->cards[item] == server->shown) {
+				focus = (float)s;
+				break;
+			}
+		}
+	}
+	snap(server, &server->switch_x, focus);
+	animate_wplog(server, &server->switch_t, 1.0f, SW_OPEN_MS, 0, 8.5f);
+	wlr_log(WLR_INFO, "switcher: %d apps + Start (start_pos=%d)", server->n_cards, server->sw_start_pos);
 }
 
-/* Card i was tapped: it comes forward and grows back to the whole screen. */
-static void switcher_pick(struct zt_server *server, int i) {
-	struct zt_toplevel *t = server->cards[i];
+/* Visual slot `slot` was tapped: shuffle to rightmost if needed, then zoom in. */
+static void switcher_pick(struct zt_server *server, int slot) {
 	hap(server, HAP_TAP, HG_NAV);
-	server->switcher = false;
-	if (t != server->shown) {
-		show_toplevel(server, t);
-		/* no turnstile: the card itself is the way in */
-		snap(server, &server->start_t, 1.0f);
-		snap(server, &server->app_angle, 0.0f);
-		snap(server, &server->app_alpha, 1.0f);
-	} else if (server->osk_terminal) {
-		osk_show(server, true);
+	switcher_select_card(server, slot);
+}
+
+/* Remove app item idx and smoothly slide remaining cards horizontally to close the gap. */
+static void switcher_remove_card(struct zt_server *server, int i) {
+	if (i < 0 || i >= server->n_cards) {
+		return;
 	}
+	/* Find visual slot currently holding app item i */
+	int rem_slot = -1;
+	for (int s = 0; s <= server->n_cards; s++) {
+		if (server->sw_order[s] == i) {
+			rem_slot = s;
+			break;
+		}
+	}
+	if (rem_slot < 0) rem_slot = i;
+	if (rem_slot > server->sw_start_pos && server->sw_start_rank > 0) {
+		server->sw_start_rank--;
+	}
+	float old_x = server->switch_x;
+	struct zt_layer title = server->card_title[i];
+	for (int j = i; j < server->n_cards - 1; j++) {
+		server->cards[j] = server->cards[j + 1];
+		server->card_title[j] = server->card_title[j + 1];
+		server->card_title_of[j] = server->card_title_of[j + 1];
+		server->card_title_light[j] = server->card_title_light[j + 1];
+		server->card_title_accent[j] = server->card_title_accent[j + 1];
+	}
+	server->n_cards--;
+	server->card_title[server->n_cards] = title;	/* kept, to be drawn on again */
+	server->card_title_of[server->n_cards] = NULL;
+	sw_order_rebuild(server);
+	server->drop_card = -1;
+	server->drop_closing = false;
+	server->card_close_pressed = false;
+	server->card_close_press_slot = -1;
+	snap(server, &server->drop, 0.0f);
 	server->switch_moving = false;
-		animate(server, &server->switch_x, (float)i, SWITCH_MS, 0, false);
-	animate(server, &server->switch_t, 0.0f, SWITCH_MS, 0, false);
+	/* Anchor visual positions so zero jump occurs, then hold briefly and slide smoothly.
+	 * WP 8.1 exact rule: if a card exists to the left of the closed card, pull the LEFT
+	 * side right while keeping the right side (incl. Start) completely still; only when
+	 * closing the leftmost card (slot 0) does the right side slide left into center.
+	 * Closing the last app leaves Start centered in Recents. */
+	int cur = (int)lroundf(old_x);
+	uint32_t delay = 0;
+	bool pull_left_side = (rem_slot < cur) || (rem_slot == cur && rem_slot > 0);
+	if (pull_left_side) {
+		float new_x = old_x - 1.0f;
+		if (new_x < 0.0f) new_x = 0.0f;
+		if (new_x > (float)server->n_cards) new_x = (float)server->n_cards;
+		snap(server, &server->switch_x, new_x);
+		server->sw_gap_from = -(rem_slot + 1);	/* slots < rem_slot shift by -gap_off -> slide right */
+		delay = (rem_slot == cur) ? CARD_GAP_DELAY_L : 0;
+	} else {
+		float new_x = old_x;
+		if (new_x > (float)server->n_cards) new_x = (float)server->n_cards;
+		snap(server, &server->switch_x, new_x);
+		server->sw_gap_from = rem_slot;	/* slots >= rem_slot shift by +gap_off -> slide left */
+		delay = (rem_slot == cur) ? CARD_GAP_DELAY_R : 0;
+	}
+	anim_stop(server, &server->sw_gap_t);
+	server->sw_gap_t = 0.0f;
+	animate(server, &server->sw_gap_t, 1.0f, CARD_GAP_MS, delay, true);
+	damage(server);
 }
 
 /* An app has gone: its card goes with it. */
@@ -11670,51 +12122,97 @@ static void switcher_forget(struct zt_server *server, struct zt_toplevel *toplev
 		if (server->cards[i] != toplevel) {
 			continue;
 		}
-		struct zt_layer title = server->card_title[i];
-		for (int j = i; j < server->n_cards - 1; j++) {
-			server->cards[j] = server->cards[j + 1];
-			server->card_title[j] = server->card_title[j + 1];
-		}
-		server->n_cards--;
-		server->card_title[server->n_cards] = title;	/* kept, to be drawn on again */
-		server->drop_card = -1;
-		snap(server, &server->drop, 0.0f);
-		float last = server->n_cards > 0 ? (float)(server->n_cards - 1) : 0.0f;
-		if (server->switch_x > last) {
-			server->switch_moving = false;
-		animate(server, &server->switch_x, last, 180, 0, false);
-		}
-		if (server->n_cards == 0 && server->switcher) {
-			server->switcher = false;
-			animate(server, &server->switch_t, 0.0f, SWITCH_MS, 0, false);
-		}
-		damage(server);
+		switcher_remove_card(server, i);
 		return;
 	}
 }
 
-/* Where card i is, with the switcher at t: the app area shrunk about its
- * middle, and a card's width and a gap between one and the next. */
-/* (view points: the cards shrink from the apps' area) */
-static void card_place(struct zt_server *server, int i, float t, float *x, float *y, float *scale) {
-	float w = area_w(server), h = area_h(server);
-	float sc = 1.0f + (CARD_SCALE - 1.0f) * t;
-	float pitch = w * sc + CARD_GAP;
-	*scale = sc;
-	*x = area_x(server) + w / 2 + (server->switch_x - i) * pitch - sc * w / 2;
-	*y = area_y(server) + (h - sc * h) / 2 - 10.0f * t;
+/* Where visual slot `slot` (0..n_cards in MRU order) is at switcher progress t.
+ * Both app cards and Start zoom cleanly from full-screen (0, 0, vw, vh - NAV_H),
+ * carrying their own status bar straight under the stationary live status bar. */
+static void card_place_box(struct zt_server *server, int slot, float t,
+		float *x, float *y, float *cw, float *ch) {
+	float vw = (float)view_w(server), vh = (float)view_h(server);
+	float w0 = vw;
+	float h0 = vh - (float)NAV_H;
+	float x0 = 0.0f;
+	float y0 = 0.0f;
+	float target_w, target_h, gap;
+	card_dims(server, &target_w, &target_h, &gap);
+	float w = w0 + (target_w - w0) * t;
+	float h = h0 + (target_h - h0) * t;
+	/* WP 8.1 rigid-sheet camera zoom: gap scales proportionally with card width so
+	 * all cards expand/shrink together as one continuous strip with zero overlap. */
+	float zoom = w / fmaxf(1.0f, target_w);
+	float pitch = w + gap * zoom;
+	float gap_shift = 0.0f;
+	if (server->sw_gap_t < 0.999f) {
+		float rem = 1.0f - server->sw_gap_t;
+		float gap_off = rem * rem * rem;	/* exact ease-out cubic remaining offset */
+		if (server->sw_gap_from >= 0 && slot >= server->sw_gap_from) {
+			gap_shift = gap_off;
+		} else if (server->sw_gap_from < 0 && slot < (-server->sw_gap_from - 1)) {
+			gap_shift = -gap_off;
+		}
+	}
+	float pos = (float)slot + gap_shift;
+	float d = pos - server->switch_x;
+	float x_rest = x0 + (w0 - w) * 0.5f + d * pitch;
+	float y1 = (vh - target_h) * 0.5f;
+	*x = x_rest;
+	*y = y0 + (y1 - y0) * t;
+	*cw = w;
+	*ch = h;
+}
+
+/* Shared downward swipe-out animation for BOTH swipe-down release and X tap (takes visual slot). */
+static void switcher_dismiss_card(struct zt_server *server, int slot, float start_vy) {
+	if (slot < 0 || slot > server->n_cards || sw_slot_is_start(server, slot) || server->drop_closing) {
+		return;
+	}
+	float x, y, cw, ch;
+	card_place_box(server, slot, 1.0f, &x, &y, &cw, &ch);
+	float target = (float)view_h(server) - y + 16.0f;
+	uint32_t ms = CARD_CLOSE_DROP_MS;
+	if (start_vy > 0.0f) {
+		ms = (uint32_t)(fmaxf(0.0f, target - server->drop) / fmaxf(start_vy, 2.3f));
+		if (ms < 120) ms = 120;
+		if (ms > CARD_CLOSE_DROP_MS) ms = CARD_CLOSE_DROP_MS;
+	}
+	server->drop_card = slot;
+	server->drop_closing = true;
+	animate_rev(server, &server->drop, target, ms, 0);
+	damage(server);
 }
 
 static int card_at(struct zt_server *server, double px, double py) {
-	for (int i = 0; i < server->n_cards; i++) {
-		float x, y, sc;
-		card_place(server, i, 1.0f, &x, &y, &sc);
-		if (px >= x && px < x + sc * area_w(server) &&
-				py >= y && py < y + sc * area_h(server)) {
-			return i;
+	int total = server->n_cards + 1;
+	for (int s = 0; s < total; s++) {
+		float x, y, cw, ch;
+		card_place_box(server, s, 1.0f, &x, &y, &cw, &ch);
+		/* Include the icon+name footer below the card (matches WP 8.1 Video 1 00:23) */
+		if (px >= x && px < x + cw && py >= y && py < y + ch + CARD_FOOTER_GAP + CARD_ICON_PT) {
+			return s;
 		}
 	}
 	return -1;
+}
+
+/* Returns true if (px, py) hits the WP 8.1 close button inside centered closable app slot. */
+static bool card_close_hit(struct zt_server *server, int slot, double px, double py) {
+	if (slot < 0 || slot > server->n_cards || sw_slot_is_start(server, slot)) {
+		return false;	/* Start card has no close button */
+	}
+	if (fabsf((float)slot - server->switch_x) > 0.35f) {
+		return false;	/* close button is only shown on the centered app card */
+	}
+	float x, y, cw, ch;
+	card_place_box(server, slot, 1.0f, &x, &y, &cw, &ch);
+	float bx = x + cw - CARD_CLOSE_INSET - CARD_CLOSE_PT;
+	float by = y + CARD_CLOSE_INSET;
+	float pad = 10.0f;	/* forgiving touch target */
+	return px >= bx - pad && px <= bx + CARD_CLOSE_PT + pad &&
+	       py >= by - pad && py <= by + CARD_CLOSE_PT + pad;
 }
 
 /* ---- cover-flow: landscape Start's open apps ------------------------------
@@ -11896,8 +12394,9 @@ static int app_item_index(struct zt_server *server, struct zt_toplevel *t) {
 			continue;
 		}
 		const char *base = strrchr(name, '/');
-		if (!strcmp(base ? base + 1 : name, id)) {
-			return j;
+		const char *exe = base ? base + 1 : name;
+		if (!strcmp(exe, id) && !strchr(it->command, ' ')) {
+			return j;	/* only exact no-arg command matches (never e.g. ztsettings droidloom) */
 		}
 	}
 	return -1;
@@ -17044,8 +17543,17 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 
 	if (server->switcher && py < server->height - NAV_H) {	/* (off the nav bar, on the glass) */
 		p->role = ROLE_SWITCH;
-		p->index = card_at(server, x, y);
+		p->index = (server->drop_closing || server->sw_closing) ? -1 : card_at(server, x, y);
 		p->axis = 0;
+		if (p->index >= 0 && card_close_hit(server, p->index, x, y)) {
+			server->card_close_pressed = true;
+			server->card_close_press_slot = p->index;
+			damage(server);
+		} else if (server->card_close_pressed) {
+			server->card_close_pressed = false;
+			server->card_close_press_slot = -1;
+			damage(server);
+		}
 		/* a row still on its way stops under the finger */
 		server->switch_moving = false;
 		server->switch_v = 0;
@@ -17467,23 +17975,39 @@ static void touch_update(struct zt_server *server, int32_t id, double px, double
 				p->t_last = time;
 			}
 		}
-		if (!p->moved || !server->switcher) {
+		if (server->card_close_pressed && p->index == server->card_close_press_slot) {
+			if (p->moved || !server->switcher || server->drop_closing ||
+					!card_close_hit(server, p->index, x, y)) {
+				server->card_close_pressed = false;
+				server->card_close_press_slot = -1;
+				damage(server);
+			}
+		}
+		if (!p->moved || !server->switcher || server->drop_closing) {
 			break;
 		}
 		if (p->axis == 0) {
-			/* a card can be thrown up and off; anything else moves along the row */
+			/* vertical drag on a card pulls it down to dismiss; otherwise scroll row */
 			p->axis = p->index >= 0 && fabs(y - p->y0) > fabs(x - p->x0) ? 2 : 1;
 		}
 		if (p->axis == 1) {
-			float pitch = area_w(server) * CARD_SCALE + CARD_GAP;	/* (card_place's) */
-			float to = (float)(p->scroll0 + (x - p->x0) / pitch);
-			float last = (float)(server->n_cards - 1);
-			/* past either end it gives, a third as far as the finger goes */
+			float cw, ch, gap;
+			card_dims(server, &cw, &ch, &gap);
+			float pitch = cw + gap;
+			float to = (float)(p->scroll0 - (x - p->x0) / pitch);
+			float last = (float)server->n_cards;	/* rightmost item is Start */
+			/* past either end it gives, roughly a third as far as the finger goes */
 			server->switch_x = to < 0 ? to * 0.35f : to > last ? last + (to - last) * 0.35f : to;
 		} else {
 			server->drop_card = p->index;
-			/* up with the finger; down it only gives a little */
-			server->drop = y < p->y0 ? (float)(y - p->y0) : (float)(y - p->y0) * 0.15f;
+			float dy = (float)(y - p->y0);
+			if (sw_slot_is_start(server, p->index)) {
+				/* Start card cannot be dismissed: elastic resistance only */
+				server->drop = dy * 0.15f;
+			} else {
+				/* Closable app card: 1:1 tracking downward, slight resistance upward */
+				server->drop = dy > 0.0f ? dy : dy * 0.15f;
+			}
 		}
 		damage(server);
 		break;
@@ -17810,25 +18334,46 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 		}
 		break;
 	case ROLE_SWITCH:
-		if (!server->switcher) {
+		if (!server->switcher || server->drop_closing) {
 			break;
 		}
 		if (!p->moved) {
 			if (cancelled) {
+				if (server->card_close_pressed) {
+					server->card_close_pressed = false;
+					server->card_close_press_slot = -1;
+					damage(server);
+				}
 				break;
 			}
-			if (p->index >= 0 && p->index < server->n_cards) {
-				switcher_pick(server, p->index);
+			if (p->index >= 0 && p->index <= server->n_cards) {
+				if (card_close_hit(server, p->index, p->px, p->py)) {
+					/* WP 8.1 close button keeps pressed accent infill during exit */
+					server->card_close_pressed = true;
+					server->card_close_press_slot = p->index;
+					hap(server, HAP_TAP, HG_NAV);
+					switcher_dismiss_card(server, p->index, 0.0f);
+				} else {
+					server->card_close_pressed = false;
+					server->card_close_press_slot = -1;
+					switcher_pick(server, p->index);
+				}
 			} else {
+				server->card_close_pressed = false;
+				server->card_close_press_slot = -1;
 				switcher_close(server);
 			}
 		} else if (p->axis == 1) {
-			/* Let go: it carries on at the finger's speed and settles on the
-			 * card it was heading for (a flick goes on to the next, a hard
-			 * one further), drawn back from past an end. */
-			float pitch = area_w(server) * CARD_SCALE + CARD_GAP, last = (float)(server->n_cards - 1);
+			if (server->card_close_pressed) {
+				server->card_close_pressed = false;
+				server->card_close_press_slot = -1;
+			}
+			/* Let go: carry on at finger's speed and settle on target card (0..n_cards). */
+			float cw, ch, gap;
+			card_dims(server, &cw, &ch, &gap);
+			float pitch = cw + gap, last = (float)server->n_cards;
 			bool rested = (int32_t)(time - p->t_last) > 90;
-			float v = rested || cancelled ? 0.0f : p->vx / pitch;
+			float v = rested || cancelled ? 0.0f : -p->vx / pitch;
 			float to = roundf(server->switch_x + v * 170.0f);
 			server->switch_to = to < 0 ? 0 : to > last ? last : to;
 			server->switch_v = v;
@@ -17836,21 +18381,14 @@ static void touch_end(struct zt_server *server, int32_t id, uint32_t time, bool 
 			server->physics_ms = now_ms();
 			server->moving = true;
 			damage(server);
-		} else if (p->axis == 2 && server->drop_card >= 0 && server->drop_card < server->n_cards) {
-			bool flung = !cancelled && (int32_t)(time - p->t_last) <= 90 && p->vy < -0.7f;
-			if (!cancelled && (server->drop < -90.0f || flung)) {
-				/* thrown off the top: asked to close, and its process told
-				 * to end, so that nothing of it is left running. Swipe-up in
-				 * recents always kills, background app or not: Home keeps a
-				 * selected app running, this is the gesture that removes it. */
-				card_close(server, server->cards[server->drop_card]);
-				/* off the top at the speed it was thrown, not slower than a walk */
-				float speed = fmaxf(-p->vy, 2.2f);
-				uint32_t ms = (uint32_t)(((float)view_h(server) + server->drop) / speed);
-				animate(server, &server->drop, (float)-view_h(server), ms < 90 ? 90 : ms > 240 ? 240 : ms,
-					0, true);
+		} else if (p->axis == 2 && server->drop_card >= 0 && server->drop_card <= server->n_cards) {
+			bool is_start = sw_slot_is_start(server, server->drop_card);
+			bool flung = !cancelled && (int32_t)(time - p->t_last) <= 90 && p->vy > CARD_DROP_FLICK;
+			if (!is_start && !cancelled && (server->drop > CARD_DROP_THRESH || flung)) {
+				switcher_dismiss_card(server, server->drop_card, p->vy);
 			} else {
-				animate(server, &server->drop, 0.0f, 260, 0, false);
+				/* Start card or canceled/short pull bounces smoothly back to center */
+				animate(server, &server->drop, 0.0f, 240, 0, false);
 			}
 		}
 		break;
@@ -21812,6 +22350,92 @@ static void rot_snapshot(struct zt_server *server, struct wlr_output *output) {
 	server->rot_snap_ok = true;
 }
 
+static bool copy_fb_to_tex(GLuint *tex, int *tw, int *th, bool *failed, int w, int h) {
+	if (*failed || w <= 0 || h <= 0) {
+		return false;
+	}
+	if (!*tex || *tw != w || *th != h) {
+		if (*tex) {
+			glDeleteTextures(1, tex);
+			*tex = 0;
+		}
+		while (glGetError() != GL_NO_ERROR) {}
+		glGenTextures(1, tex);
+		glBindTexture(GL_TEXTURE_2D, *tex);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		if (glGetError() != GL_NO_ERROR) {
+			if (*tex) glDeleteTextures(1, tex);
+			*tex = 0;
+			*failed = true;
+			return false;
+		}
+		*tw = w;
+		*th = h;
+	}
+	while (glGetError() != GL_NO_ERROR) {}
+	glActiveTexture(GL_TEXTURE0);
+	glBindTexture(GL_TEXTURE_2D, *tex);
+	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	if (glGetError() != GL_NO_ERROR) {
+		*failed = true;
+		return false;
+	}
+	return true;
+}
+
+static bool sw_snap_capture(struct zt_server *server, struct wlr_output *output) {
+	int w = OUT_W(output), h = OUT_H(output);
+	server->sw_snap_ok = false;
+	if (!copy_fb_to_tex(&server->sw_snap_tex, &server->sw_tw, &server->sw_th,
+			&server->sw_snap_failed, w, h)) {
+		return false;
+	}
+	server->sw_orient = server->orient;
+	server->sw_snap_ok = true;
+	return true;
+}
+
+static bool start_tiles_at_rest(struct zt_server *server) {
+	if (server->start_t > 0.0001f || animating(server, &server->start_t)) {
+		return false;
+	}
+	if (server->page > 0.001f || animating(server, &server->page)) {
+		return false;
+	}
+	if (server->edit_t > 0.001f) {
+		return false;
+	}
+	for (int i = 0; i < server->n_tiles; i++) {
+		struct tile *t = &server->tiles[i];
+		if (fabsf(t->tilt_x) > 0.25f || fabsf(t->tilt_y) > 0.25f ||
+				fabsf(t->press - 1.0f) > 0.01f) {
+			return false;
+		}
+		if (animating(server, &t->flip)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool start_card_capture(struct zt_server *server, struct wlr_output *output) {
+	int w = OUT_W(output), h = OUT_H(output);
+	if (!copy_fb_to_tex(&server->start_card_tex, &server->start_card_w, &server->start_card_h,
+			&server->start_card_failed, w, h)) {
+		return false;
+	}
+	server->start_card_orient = server->orient;
+	server->start_card_ok = true;
+	server->start_card_dirty = false;
+	return true;
+}
+
 /* The old picture over the new layout while it turns: turned from its own
  * angle with everything else, fitted to the same box, fading out. Drawn
  * untinted (it was tinted when it was drawn). */
@@ -23341,6 +23965,36 @@ static void render_frame(struct zt_server *server) {
 	if (server->leaving && !animating(server, &server->app_alpha)) {
 		server->leaving = NULL;	/* it has swung out of sight */
 	}
+	/* Run Recents phase transitions BEFORE gl_begin(server): switcher_begin_zoom()
+	 * and card_close() call show_toplevel()/osk_show()/draw_status(), which invoke
+	 * gl_begin()/gl_end() and would otherwise unbind EGLContext mid-frame (1-frame flash). */
+	if (server->switch_t > 0.001f && !server->lf_on && !desk_on(server)) {
+		if (server->sw_phase == SW_SHUFFLING &&
+				(!animating(server, &server->sw_shuf_t) || server->sw_shuf_t >= 0.94f)) {
+			int pick = server->sw_pick_card;
+			if (pick >= 0 && pick <= server->n_cards) {
+				switcher_begin_zoom(server, pick);
+			} else {
+				server->sw_phase = SW_IDLE;
+				server->sw_closing = false;
+			}
+			running = true;
+		}
+		if (server->drop_closing && !animating(server, &server->drop)) {
+			int done_slot = server->drop_card;
+			server->drop_closing = false;
+			int done_item = sw_slot_item(server, done_slot);
+			if (done_item >= 0 && done_item < server->n_cards) {
+				struct zt_toplevel *gone = server->cards[done_item];
+				switcher_remove_card(server, done_item);
+				card_close(server, gone);
+			} else {
+				server->drop_card = -1;
+				server->drop = 0.0f;
+			}
+			running = true;
+		}
+	}
 
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
@@ -23386,6 +24040,50 @@ static void render_frame(struct zt_server *server) {
 		if (pt) fbo = pt;
 	}
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	if (server->start_card_ok && (server->start_card_w != OUT_W(output) ||
+			server->start_card_h != OUT_H(output) || server->start_card_orient != server->orient)) {
+		server->start_card_ok = false;
+		server->start_card_dirty = true;
+	}
+	bool last_start_ok = server->last_frame_start_clean &&
+		server->last_frame_start_w == OUT_W(output) &&
+		server->last_frame_start_h == OUT_H(output) &&
+		server->last_frame_start_orient == server->orient;
+	if ((server->start_card_dirty || !server->start_card_ok) &&
+			last_start_ok && server->output->last_submitted) {
+		GLuint prev = fbo != panel_fbo ? fbo :
+			wlr_gles2_renderer_get_buffer_fbo(server->renderer, server->output->last_submitted);
+		if (prev) {
+			glBindFramebuffer(GL_FRAMEBUFFER, prev);
+			start_card_capture(server, output);
+			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+		}
+	}
+	if (server->switch_t <= 0.001f && !server->switcher) {
+		server->sw_snap_ok = false;
+		server->sw_snap_attempted = false;
+		server->sw_phase = SW_IDLE;
+		server->sw_closing = false;
+		server->sw_pick_card = -1;
+	} else if (server->sw_snap_ok && (server->sw_tw != OUT_W(output) ||
+			server->sw_th != OUT_H(output) || server->sw_orient != server->orient)) {
+		server->sw_snap_ok = false;
+	}
+	if (server->switch_t > 0.001f && server->switch_t < 0.999f && !server->shown &&
+			!server->sw_closing && last_start_ok &&
+			!server->sw_snap_attempted && !server->lf_on && !desk_on(server) &&
+			server->rot_phase == ROT_IDLE && server->shade_h <= 0.5f &&
+			!server->locked && !retro_on(server) && server->output->last_submitted &&
+			!(fbo != panel_fbo && server->rot_phase != ROT_IDLE)) {
+		GLuint prev = fbo != panel_fbo ? fbo :
+			wlr_gles2_renderer_get_buffer_fbo(server->renderer, server->output->last_submitted);
+		if (prev) {
+			glBindFramebuffer(GL_FRAMEBUFFER, prev);
+			sw_snap_capture(server, output);
+			glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+			server->sw_snap_attempted = true;
+		}
+	}
 	server->rot_snap_early = false;
 	if (server->rot_phase == ROT_SNAP && server->output->last_submitted) {
 		/* The turn's picture from the frame on the glass (the swapchain
@@ -23415,15 +24113,28 @@ static void render_frame(struct zt_server *server) {
 	frame_tint(server);	/* compute the tone/brightness tint first, so the base gets it too */
 	server->frame_on = false;	/* (on the glass until a part of the view says otherwise) */
 	uint32_t clear = shell_bg_color(server);
-	/* the action centre: what is behind it goes back and dims with the pull
-	 * (the margin it leaves round Start is the background, dimmed as well) */
-	float shade_p = server->shade_layer.tex && server->orient == 0 && server->shade_h > 0.5f ?
-		fminf(1.0f, server->shade_h / (float)SHADE_MAX_H) : 0.0f;
-	server->recede = 1.0f - (1.0f - server->shade_scale) * shade_p;
-	server->recede_on = shade_p > 0.0f;
-	float clear_k = 1.0f - server->shade_dim * shade_p;
-	glClearColor(((clear >> 16) & 0xff) / 255.0f * server->tint[0] * clear_k,
-		((clear >> 8) & 0xff) / 255.0f * server->tint[1] * clear_k, (clear & 0xff) / 255.0f * server->tint[2] * clear_k, 1);
+	if (server->switch_t > 0.001f && !server->lf_on && !desk_on(server)) {
+		/* WP 8.1 Recents backdrop: slightly darkened (~78%) active system accent */
+		float ar[3];
+		switcher_accent_rgb(server, CARD_BG_SHADE, ar);
+		float shade_p = server->shade_layer.tex && server->orient == 0 && server->shade_h > 0.5f ?
+			fminf(1.0f, server->shade_h / (float)SHADE_MAX_H) : 0.0f;
+		server->recede = 1.0f - (1.0f - server->shade_scale) * shade_p;
+		server->recede_on = shade_p > 0.0f;
+		float clear_k = 1.0f - server->shade_dim * shade_p;
+		glClearColor(ar[0] * server->tint[0] * clear_k,
+			ar[1] * server->tint[1] * clear_k, ar[2] * server->tint[2] * clear_k, 1);
+	} else {
+		/* the action centre: what is behind it goes back and dims with the pull
+		 * (the margin it leaves round Start is the background, dimmed as well) */
+		float shade_p = server->shade_layer.tex && server->orient == 0 && server->shade_h > 0.5f ?
+			fminf(1.0f, server->shade_h / (float)SHADE_MAX_H) : 0.0f;
+		server->recede = 1.0f - (1.0f - server->shade_scale) * shade_p;
+		server->recede_on = shade_p > 0.0f;
+		float clear_k = 1.0f - server->shade_dim * shade_p;
+		glClearColor(((clear >> 16) & 0xff) / 255.0f * server->tint[0] * clear_k,
+			((clear >> 8) & 0xff) / 255.0f * server->tint[1] * clear_k, (clear & 0xff) / 255.0f * server->tint[2] * clear_k, 1);
+	}
 	glClear(GL_COLOR_BUFFER_BIT);
 	/* what is drawn from here, kept where it lies under the bars, for their
 	 * blur (frost_prepare) */
@@ -23558,6 +24269,7 @@ static void render_frame(struct zt_server *server) {
 	struct zt_toplevel *bd_behind = bd_live && !server->locked && server->call_behind &&
 		server->call_behind->mapped && server->call_behind != server->shown ? server->call_behind : NULL;
 	bool bd_start = bd_live && !server->locked && !bd_behind;
+	bool this_frame_start_clean = false;
 	if (!server->splash && !lock_covers) {
 	/* An app at rest in front covers them as the lock screen does: Superscan
 	 * scrolling over a Start left in place drew 3.5 screens a frame, and the
@@ -23567,6 +24279,7 @@ static void render_frame(struct zt_server *server) {
 	bool app_covers = app && app->mapped && !server->leaving && server->switch_t <= 0.001f &&
 		draw.alpha >= 0.999f && fabsf(draw.angle) < 0.01f && server->app_lift == 0 && !dm_lock &&
 		!server->lf_on && !bd_start && !desk_on(server);	/* (opening with the flip, Start shows round it) */
+	bool switcher_covers = server->switch_t > 0.001f && !server->lf_on && !desk_on(server);
 	server->plane_surface = NULL;
 	if (app && app->mapped && !dm_lock) {
 		app_origin(app, &draw.ox, &draw.oy);
@@ -23610,7 +24323,16 @@ static void render_frame(struct zt_server *server) {
 	}
 	if (retro_on(server)) {
 		retro_draw(server, OUT_W(output), OUT_H(output), server->boot_logo_stage != 0, app_covers);
-	} else if (server->start_t < 0.999f && !app_covers) {
+	} else if (server->start_t < 0.999f && !app_covers && !switcher_covers) {
+		this_frame_start_clean = !server->shown && !server->leaving && !server->locked &&
+			!lock_shown && !server->switcher && server->switch_t <= 0.001f && !server->lf_on &&
+			!desk_on(server) && server->rot_phase == ROT_IDLE && server->shade_h <= 0.5f &&
+			!server->searching && !server->hyper && server->hyper_t <= 0.001f && !server->splash &&
+			!bd_live && !server->osk_visible && server->menu_t <= 0.01f &&
+			server->toast_y <= 0.02f && server->dialog_y <= 1.0f - (float)server->dialog_h &&
+			server->poweroff_state == PO_OFF && !server->poweroff_bounce_start &&
+			!retro_on(server) && !app_covers && !switcher_covers &&
+			start_tiles_at_rest(server);
 		/* (Start and the list are laid out in the view frame) */
 		view_begin(server);
 		float page_dx = -server->page * (float)view_w(server);
@@ -23649,6 +24371,9 @@ static void render_frame(struct zt_server *server) {
 		float turns[n > 0 ? n : 1];
 		for (int i = 0; i < n; i++) {
 			turns[i] = tile_turn(server, i);
+			if (turns[i] > 0.001f) {
+				this_frame_start_clean = false;
+			}
 			draw_order[i] = i;
 		}
 		if (false) {	/* (the return is the launch backwards: the launch's order) */
@@ -23969,35 +24694,179 @@ static void render_frame(struct zt_server *server) {
 		}
 	} else if (server->lf_on && start_land(server)) {
 		lf_draw(server, app, &draw);	/* landscape: the launch flip (Windows 8.1's) */
-	} else if (server->switch_t > 0.001f && server->n_cards > 0) {
-		/* the switcher: the theme's background (black in dark) over whatever
-		 * was there, and the apps as cards */
+	} else if (server->switch_t > 0.001f) {
+		/* WP 8.1 Recents backdrop: keep solid darkened (~78%) active system accent
+		 * throughout open and tap-back-in so live Start never ghosts/flickers behind cards. */
 		float t = server->switch_t, m[16];
-		mat_identity(m);
-		mat_scale(m, view_w(server), view_h(server));
-		quad(server, GL_TEXTURE_2D, shell_bg_tex(server), m, t, false, false, 1.0f, 1.0f);
-		for (int i = 0; i < server->n_cards; i++) {
-			struct zt_toplevel *card = server->cards[i];
-			if (!card->mapped || !card->commit_ms) {
+		if (t < 0.999f) {
+			float ar[3];
+			switcher_accent_rgb(server, CARD_BG_SHADE, ar);
+			float saved_tint[3] = { server->tint[0], server->tint[1], server->tint[2] };
+			server->tint[0] = saved_tint[0] * ar[0];
+			server->tint[1] = saved_tint[1] * ar[1];
+			server->tint[2] = saved_tint[2] * ar[2];
+			mat_identity(m);
+			mat_scale(m, view_w(server), view_h(server));
+			quad(server, GL_TEXTURE_2D, server->white_tex, m, 1.0f, false, true, 1.0f, 1.0f);
+			memcpy(server->tint, saved_tint, sizeof(saved_tint));
+		}
+		int outer_sc_on = !lock_covers && (under_top > 0 || under_bottom < OUT_H(output));
+		int total = server->n_cards + 1;
+		float vw = (float)view_w(server), vh = (float)view_h(server);
+		float target_w, target_h, card_gap;
+		card_dims(server, &target_w, &target_h, &card_gap);
+		(void)target_h; (void)card_gap;
+		float sc_px = server->scale;
+		/* Smooth WP 8.1 shuffle curve: gentle ease-out/in-out sweep across carousel. */
+		float shuf_e = 1.0f;
+		if (server->sw_phase == SW_SHUFFLING) {
+			float u = server->sw_shuf_t;
+			if (u < 0.0f) u = 0.0f;
+			if (u > 1.0f) u = 1.0f;
+			float s3 = u * u * (3.0f - 2.0f * u);
+			float eout = 1.0f - (1.0f - u) * (1.0f - u);
+			shuf_e = 0.55f * s3 + 0.45f * eout;
+		}
+		/* X stays hidden immediately on tap throughout shuffle + zoom; scales cleanly on open. */
+		float close_t_alpha = server->sw_closing ? 0.0f : (t < 0.05f ? t / 0.05f : 1.0f);
+		if (close_t_alpha > 1.0f) close_t_alpha = 1.0f;
+		int top_slot = (server->sw_closing && server->sw_pick_card >= 0 && server->sw_pick_card < total) ?
+			server->sw_pick_card : -1;
+		bool light_theme = shell_light(server);
+		struct zt_layer *card_st = (light_theme && server->sw_status_layer.tex) ?
+			&server->sw_status_layer : &server->status_layer;
+		for (int pass = 0; pass < total; pass++) {
+			/* Draw non-picked neighbors first, picked card (rightmost) LAST (always on top,
+			 * so both card and footer cleanly pass over every card shifting left beneath it). */
+			int i = pass;
+			if (top_slot >= 0) {
+				if (pass == total - 1) {
+					i = top_slot;
+				} else if (pass >= top_slot) {
+					i = pass + 1;
+				}
+			}
+			int item_id = server->sw_order[i];
+			bool is_start = (item_id == server->n_cards);
+			struct zt_toplevel *card = (is_start || item_id < 0 || item_id >= server->n_cards) ?
+				NULL : server->cards[item_id];
+			if (!is_start && (!card || !card->mapped || !card->commit_ms)) {
 				continue;	/* never draw a card with no window behind it */
 			}
-			struct app_draw d = { .server = server, .angle = 0 };
-			card_place(server, i, t, &d.x, &d.y, &d.scale);
-			if (d.x > view_w(server) || d.x + d.scale * area_w(server) < 0) {
+			float cx, cy, cw, ch;
+			card_place_box(server, i, t, &cx, &cy, &cw, &ch);
+			if (server->sw_phase == SW_SHUFFLING) {
+				cx = server->sw_shuf_from[i] + (cx - server->sw_shuf_from[i]) * shuf_e;
+			}
+			float zoom = cw / fmaxf(1.0f, target_w);
+			float csc = cw / fmaxf(1.0f, vw);
+			if (cx > vw || cx + cw < 0.0f) {
 				continue;
 			}
-			/* from Start they fade in; from an app, that app is simply there */
-			d.alpha = server->shown ? 1.0f : t;
-			if (i == server->drop_card) {
-				d.y += server->drop;
-				d.alpha *= server->drop > -300 ? 1.0f + server->drop / 300 : 0.0f;
+			float dy = (i == server->drop_card) ? server->drop : 0.0f;
+			float card_y = cy + dy;
+			if (card_y > vh || card_y + ch + (CARD_FOOTER_GAP + CARD_ICON_PT) * zoom < 0.0f) {
+				continue;
 			}
-			app_origin(card, &d.ox, &d.oy);
-			d.fit = app_fit(server, card);
-			wlr_xdg_surface_for_each_surface(card->xdg_toplevel->base, draw_app_surface, &d);
-			if (server->card_title[i].tex) {
-				layer_draw(server, &server->card_title[i], d.x,
-					d.y + d.scale * area_h(server) + 8, t * d.alpha);
+			/* WP 8.1 downward dismiss fade: solid until ~35% dropped, fades smoothly off bottom. */
+			float card_alpha = 1.0f;
+			if (dy > 0.0f && !sw_slot_is_start(server, i)) {
+				float drop_frac = dy / fmaxf(1.0f, vh - cy);
+				if (drop_frac > 0.35f) {
+					float f = (drop_frac - 0.35f) / 0.55f;
+					if (f > 1.0f) f = 1.0f;
+					card_alpha = 1.0f - f;
+				}
+			}
+			/* Clip strictly to card box (sharp 90 deg corners, zero overflow).
+			 * under_top is 0 when unlocked so card's top status bar slides straight
+			 * underneath the stationary live status bar at y=0..STATUS_H. */
+			int sx0 = (int)floorf(cx * sc_px);
+			int sy0 = (int)floorf(card_y * sc_px);
+			int sx1 = (int)ceilf((cx + cw) * sc_px);
+			int sy1 = (int)ceilf((card_y + ch) * sc_px);
+			if (sx0 < 0) sx0 = 0;
+			if (sy0 < under_top) sy0 = under_top;
+			if (sx1 > OUT_W(output)) sx1 = OUT_W(output);
+			if (sy1 > under_bottom) sy1 = under_bottom;
+			if (sx1 > sx0 && sy1 > sy0) {
+				glEnable(GL_SCISSOR_TEST);
+				glScissor(sx0, sy0, sx1 - sx0, sy1 - sy0);
+				/* Opaque card backing (sharp 90 deg corners, no border/shadow) */
+				mat_identity(m);
+				mat_translate(m, cx, card_y);
+				mat_scale(m, cw, ch);
+				quad(server, GL_TEXTURE_2D, server->black_tex, m, card_alpha, false, card_alpha >= 0.999f, 1.0f, 1.0f);
+				if (is_start) {
+					GLuint stex = server->start_card_ok ? server->start_card_tex :
+						(server->sw_snap_ok ? server->sw_snap_tex : 0);
+					if (stex) {
+						/* Start snapshot includes top status bar (y=0..vh-NAV_H) */
+						float src_h_frac = (vh - (float)NAV_H) / vh;
+						if (src_h_frac < 0.5f) src_h_frac = 1.0f;
+						float draw_h = cw * ((vh - (float)NAV_H) / vw);
+						if (draw_h > ch) draw_h = ch;
+						float saved_tint[3] = { server->tint[0], server->tint[1], server->tint[2] };
+						server->tint[0] = server->tint[1] = server->tint[2] = 1.0f;
+						mat_identity(m);
+						mat_translate(m, cx, card_y);
+						mat_scale(m, cw, draw_h);
+						quad(server, GL_TEXTURE_2D, stex, m, card_alpha, false, card_alpha >= 0.999f, 1.0f, src_h_frac);
+						memcpy(server->tint, saved_tint, sizeof(saved_tint));
+					}
+				} else {
+					/* WP 8.1 app card carries its own scaled status bar at y=0..STATUS_H*csc,
+					 * so it slides visibly underneath the stationary live status bar on open/zoom. */
+					float bar_h = (float)STATUS_H * csc;
+					double gdx = 0.0;
+					double cfit = app_draw_fit(server, card, &gdx);
+					struct app_draw d = {
+						.server = server, .angle = 0,
+						.x = cx + (float)gdx * csc, .y = card_y + bar_h, .scale = csc, .alpha = card_alpha,
+						.fit = cfit,
+					};
+					app_origin(card, &d.ox, &d.oy);
+					wlr_xdg_surface_for_each_surface(card->xdg_toplevel->base, draw_app_surface, &d);
+					if (card_st->tex) {
+						layer_draw_scaled(server, card_st, cx, card_y, csc, card_alpha);
+					}
+				}
+				/* WP 8.1 close button inside top-right corner of the CENTERED closable app card only,
+				 * stays visible as the card drops off the bottom, and appears on the incoming focused
+				 * card as soon as the gap-close slide begins. */
+				if (!is_start && server->card_close_btn.tex && close_t_alpha > 0.005f) {
+					bool holding_gap = animating(server, &server->sw_gap_t) && server->sw_gap_t < 0.001f;
+					float close_alpha = 0.0f;
+					if (i == server->drop_card && server->drop_closing) {
+						close_alpha = 1.0f;
+					} else if (!holding_gap) {
+						close_alpha = 1.0f - fabsf((float)i - server->switch_x) * 2.5f;
+					}
+					if (close_alpha > 0.005f) {
+						if (close_alpha > 1.0f) close_alpha = 1.0f;
+						bool close_pressed = server->card_close_pressed &&
+							i == server->card_close_press_slot &&
+							server->card_close_btn_pressed.tex;
+						struct zt_layer *close_tex = close_pressed ?
+							&server->card_close_btn_pressed : &server->card_close_btn;
+						layer_draw_scaled(server, close_tex,
+							cx + cw - (CARD_CLOSE_INSET + CARD_CLOSE_PT) * zoom,
+							card_y + CARD_CLOSE_INSET * zoom,
+							zoom, close_t_alpha * card_alpha * close_alpha);
+					}
+				}
+				/* Restore outer scissor bounds */
+				if (outer_sc_on) {
+					glScissor(0, under_top, OUT_W(output), under_bottom - under_top);
+				} else {
+					glDisable(GL_SCISSOR_TEST);
+				}
+			}
+			/* Per-card footer: rides right beneath its card (and passes on top during shuffle). */
+			struct zt_layer *footer = is_start ? &server->card_start_title : &server->card_title[item_id];
+			if (footer->tex) {
+				layer_draw_scaled(server, footer, cx, card_y + ch + CARD_FOOTER_GAP * zoom,
+					zoom, card_alpha);
 			}
 		}
 	} else if (bd_behind) {
@@ -24061,10 +24930,17 @@ static void render_frame(struct zt_server *server) {
 	bool retro_home = (retro_home_shown(server) && !lock_shown) ||
 		(retro_on(server) && server->locked);	/* it has its own status column, as its lock has */
 	if (!retro_home) {
-		if (server->status_clear) {
+		/* WP 8.1 never animates or darkens the status bar during Recents: keep it
+		 * completely still and white on top while apps scale underneath over the accent backdrop. */
+		if (server->status_clear && server->switch_t <= 0.001f) {
 			bar_back_mix(server, 0, scan.hit[0], frosted[0], diffuse, false);
 		}
-		status_bar_draw(server, bar_angle);	/* (its glyphs turned in place when turned) */
+		if (server->switch_t > 0.001f && shell_light(server) && fabsf(bar_angle) < 0.01f &&
+				server->sw_status_layer.tex) {
+			layer_draw(server, &server->sw_status_layer, 0, 0, 1.0f);
+		} else {
+			status_bar_draw(server, bar_angle);	/* (its glyphs turned in place when turned) */
+		}
 	}
 	if (server->charging && server->plug_layer.tex && !retro_on(server)) {
 		float a = server->battery_full ? 1.0f : server->st_plug;
@@ -24428,6 +25304,15 @@ static void render_frame(struct zt_server *server) {
 			wlr_log(WLR_INFO, "plane: the page %s", plane ? "on a display plane" : "drawn by the GPU");
 		}
 		server->output->last_submitted = buffer;
+		server->last_frame_start_clean = this_frame_start_clean;
+		if (this_frame_start_clean) {
+			server->last_frame_start_w = OUT_W(output);
+			server->last_frame_start_h = OUT_H(output);
+			server->last_frame_start_orient = server->orient;
+			if (!server->start_card_ok || server->start_card_dirty) {
+				damage(server);
+			}
+		}
 	}
 	frost_recording = false;
 	wlr_output_state_finish(&state);
@@ -25128,6 +26013,8 @@ int main(int argc, char *argv[]) {
 	server.dialog_h = 240;
 	server.dialog_y = -240.0f;
 	server.drop_card = -1;
+	server.sw_pick_card = -1;
+	server.sw_gap_t = 1.0f;
 	server.battery_level = -1;
 	server.lock_status_ink = -1;	/* computed from the wallpaper when it loads */
 	server.shade_brightness = 50;	/* until the config says what it was left at */
