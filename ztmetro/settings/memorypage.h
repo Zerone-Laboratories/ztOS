@@ -10,7 +10,7 @@
  * Switch: "mem on" / "mem off" written to /run/zrn-memd.ctl, opened
  * O_WRONLY|O_NONBLOCK; ENXIO or ENOENT means nobody reads it.
  *
- * Included by ztsettings.c after waydroidpage.h.
+ * Included by ztsettings.c after passcodepage.h.
  */
 
 #define MEMP_STATUS	"/run/zrn-memd.status"
@@ -140,24 +140,35 @@ static double memp_reserve_row(cairo_t *cr, double y, const char *title, const s
 	return zmc_field(cr, y, title, v);
 }
 
+static double memp_heading(cairo_t *cr, double y, const char *title) {
+	zmc_fg(cr);
+	zmc_text(cr, title, FONT_SEMILIGHT, 26, MARGIN, y + 12, 0);
+	return y + 56;
+}
+
+static double memp_note(cairo_t *cr, double y, const char *text) {
+	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+	return y + zmc_text(cr, text, FONT_REGULAR, 14, MARGIN, y, zmc.width - 2 * MARGIN) + 16;
+}
+
 static double draw_memory(cairo_t *cr) {
 	if (!memp.loaded) memp_load();
 	char v[200], small[64];
 	double y = zmc_header(cr, "memory");
 
 	if (!memp.running) {
-		y = wdp_note(cr, y, "memory manager not running");
+		y = memp_note(cr, y, "memory manager not running");
 		y = zmc_switch(cr, y, "Adaptive app limits", false, ACT_NONE);
-		return wdp_note(cr, y, "zrn-memd is not running, so the app limits cannot be changed here.") + 20;
+		return memp_note(cr, y, "zrn-memd is not running, so the app limits cannot be changed here.") + 20;
 	}
 
 	y = zmc_switch(cr, y, "Adaptive app limits", memp.enabled, ACT_MEM_TOGGLE);
-	y = wdp_note(cr, y, memp.enabled ?
+	y = memp_note(cr, y, memp.enabled ?
 		"Each app gets a limit that grows and shrinks with what it needs, so one app can't take the phone down." :
 		"Apps have no limits now. The shell's and the system's reserved memory stay.");
-	if (memp.error[0]) y = wdp_note(cr, y, memp.error);
+	if (memp.error[0]) y = memp_note(cr, y, memp.error);
 
-	y = wdp_heading(cr, y, "System");
+	y = memp_heading(cr, y, "System");
 	snprintf(v, sizeof(v), "%ld MB of %ld MB", memp.total_mb - memp.avail_mb, memp.total_mb);
 	y = zmc_field(cr, y, "In use", v);
 	snprintf(v, sizeof(v), "%ld MB", memp.avail_mb);
@@ -167,13 +178,13 @@ static double draw_memory(cairo_t *cr) {
 	snprintf(small, sizeof(small), "%.1f", memp.psi_some);
 	y = memp_field_small(cr, y, "Memory pressure", memp_pressure(memp.psi_some), small);
 
-	y = wdp_heading(cr, y, "Reserved");
+	y = memp_heading(cr, y, "Reserved");
 	y = memp_reserve_row(cr, y, "Shell", &memp.shell);
 	y = memp_reserve_row(cr, y, "OS components", &memp.os);
 	y = memp_reserve_row(cr, y, "System daemons", &memp.system);
 
-	y = wdp_heading(cr, y, "Apps");
-	if (!memp.n_apps) y = wdp_note(cr, y, "No apps are running.");
+	y = memp_heading(cr, y, "Apps");
+	if (!memp.n_apps) y = memp_note(cr, y, "No apps are running.");
 	for (int i = 0; i < memp.n_apps; i++) {
 		const struct memp_app *p = &memp.apps[i];
 		char caption[96], limit[32], oom[48] = "";
