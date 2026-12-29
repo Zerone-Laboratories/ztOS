@@ -373,6 +373,8 @@ def serve():
                 if not data:
                     if path in self.links and self.links[path][0] is s:
                         self.links.pop(path)
+                        self.earbuds.pop(path, None)    # (poll opens it again)
+                        self.changed()
                     s.close()
                     return False
                 packets, rest[0] = sc_split(rest[0] + data)
@@ -401,9 +403,13 @@ def serve():
                 return False
 
         def poll(self):
-            """The case's level is not always told: asked for now and then."""
-            for path in list(self.links):
-                self.say(path, SC_BATTERY)
+            """The case's level is not always told: asked for now and then. Earbuds
+            that came back too quickly to be reached get their link here."""
+            for path, d in self.devices().items():
+                if path in self.links:
+                    self.say(path, SC_BATTERY)
+                elif d.get('Connected'):
+                    self.look(path, d)
             return True
 
         # -- what the shell reads
@@ -684,7 +690,7 @@ def serve():
     os.chmod(SOCK, 0o600)
     server.listen(8)
     GLib.io_add_watch(server, GLib.IO_IN, client)
-    GLib.timeout_add_seconds(120, bt.poll)
+    GLib.timeout_add_seconds(60, bt.poll)
     GLib.timeout_add_seconds(5, lambda: bt.write() or True)     # (the demo loop's marker)
     GLib.MainLoop().run()
 
