@@ -12052,6 +12052,31 @@ static void switcher_pick(struct zt_server *server, int slot) {
 	switcher_select_card(server, slot);
 }
 
+/* An app went away while a tapped card was on its way (switcher_select_card):
+ * the slots are fewer now, so the tapped item takes the new rightmost one
+ * and the shuffle, if it was still running, ends there; render_frame then
+ * zooms it in. A zoom that had begun carries on. */
+static void sw_pick_keep(struct zt_server *server, int item) {
+	int last = server->n_cards, w = 0;
+	for (int s = 0; s <= last; s++) {
+		int other = server->sw_order[s];
+		if (other != item) {
+			server->sw_order[w++] = other;	/* (w <= s: read before it is written) */
+		}
+	}
+	server->sw_order[last] = item;
+	for (int s = 0; s <= last; s++) {
+		if (server->sw_order[s] == last) server->sw_start_pos = s;
+	}
+	server->sw_pick_card = last;
+	snap(server, &server->switch_x, (float)last);
+	anim_stop(server, &server->sw_shuf_t);
+	server->sw_shuf_t = 1.0f;
+	anim_stop(server, &server->sw_gap_t);
+	server->sw_gap_t = 1.0f;
+	damage(server);
+}
+
 /* Remove app item idx and smoothly slide remaining cards horizontally to close the gap. */
 static void switcher_remove_card(struct zt_server *server, int i) {
 	if (i < 0 || i >= server->n_cards) {
@@ -12066,6 +12091,15 @@ static void switcher_remove_card(struct zt_server *server, int i) {
 		}
 	}
 	if (rem_slot < 0) rem_slot = i;
+	/* the item a tap is already bringing forward (Start: n_cards), by its
+	 * index once this one is out; the tapped app itself gone: Start */
+	int picked = server->sw_closing ? sw_slot_item(server, server->sw_pick_card) : -1;
+	if (picked == i) {
+		picked = server->n_cards;
+	}
+	if (picked > i) {
+		picked--;
+	}
 	if (rem_slot > server->sw_start_pos && server->sw_start_rank > 0) {
 		server->sw_start_rank--;
 	}
@@ -12088,6 +12122,10 @@ static void switcher_remove_card(struct zt_server *server, int i) {
 	server->card_close_press_slot = -1;
 	snap(server, &server->drop, 0.0f);
 	server->switch_moving = false;
+	if (picked >= 0) {
+		sw_pick_keep(server, picked);
+		return;
+	}
 	/* Anchor visual positions so zero jump occurs, then hold briefly and slide smoothly.
 	 * WP 8.1 exact rule: if a card exists to the left of the closed card, pull the LEFT
 	 * side right while keeping the right side (incl. Start) completely still; only when
@@ -23972,12 +24010,10 @@ static void render_frame(struct zt_server *server) {
 		if (server->sw_phase == SW_SHUFFLING &&
 				(!animating(server, &server->sw_shuf_t) || server->sw_shuf_t >= 0.94f)) {
 			int pick = server->sw_pick_card;
-			if (pick >= 0 && pick <= server->n_cards) {
-				switcher_begin_zoom(server, pick);
-			} else {
-				server->sw_phase = SW_IDLE;
-				server->sw_closing = false;
+			if (pick < 0 || pick > server->n_cards) {
+				pick = server->n_cards;	/* (never left shut but still drawn) */
 			}
+			switcher_begin_zoom(server, pick);
 			running = true;
 		}
 		if (server->drop_closing && !animating(server, &server->drop)) {
