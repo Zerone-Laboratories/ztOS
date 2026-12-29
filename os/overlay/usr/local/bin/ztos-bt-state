@@ -6,13 +6,17 @@ starts it. It listens to BlueZ and
     on=0|1  connected=NAME  battery=PERCENT  streaming=0|1  mac=MAC
   and for earbuds whose own protocol it knows
     left= right= case= (percent)  charging=l|r|lr  mode=noise|transparency|normal
+    taps=volume|none|other (what three taps do)
   (empty: not known), and the Settings tile's live back while a device is
   connected ($XDG_RUNTIME_DIR/ztos-live/ztsettings);
 * is the pairing agent for as long as it runs. BlueZ keeps a pairing's key only
   while there is one: with an agent that comes and goes, headphones pair, play,
   and are strangers again the next time;
+* tells the shell (ztmetro.ctl) when a device has connected, once its levels are
+  known, and once per charge when a side of it runs low;
 * does what Settings asks, one line on $XDG_RUNTIME_DIR/ztos-bt.sock:
     list | search [force] | pair MAC | connect MAC | mode noise|transparency|normal
+    | taps volume|none
   `ztos-bt-state pair MAC` sends one, and prints the answer.
 
 It does not search while a device is connected, unless asked to: searching
@@ -22,13 +26,17 @@ import os
 import re
 import socket
 import sys
+import time
 
 RUNTIME = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
 STATE = RUNTIME + '/ztos-bt'
 SOCK = RUNTIME + '/ztos-bt.sock'
+SHELL = RUNTIME + '/ztmetro.ctl'
 LIVE = RUNTIME + '/ztos-live'
 DEMOLOOP = RUNTIME + '/ztos-demoloop.active'
 SEARCH_SECONDS = 8
+LOW = 20            # percent: the earbuds' last step but none
+CARD_SECONDS = 6    # the shell's banner for a new connection, and a little
 MAC = re.compile(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
 
 # ---- Soundcore's protocol, over RFCOMM ------------------------------------
@@ -39,12 +47,17 @@ MAC = re.compile(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
 SC_OUT, SC_IN = b'\x08\xee\x00\x00\x00', b'\x09\xff\x00\x00\x01'
 SC_STATE, SC_BATTERY, SC_CHARGING = b'\x01\x01', b'\x01\x03', b'\x01\x04'
 SC_MODES, SC_SET_MODES = b'\x06\x01', b'\x06\x81'
+SC_SET_TAP = b'\x04\x81'     # side (0 left, 1 right), which tap, what it does
+SC_TRIPLE = 5
+# what it does: the low half with both earbuds in use, the high half with one
+SC_TAPS = {'volume': (0x11, 0x00), 'none': (0xff, 0xff)}    # left down, right up
 SC_MODE_NAMES = ['noise', 'transparency', 'normal']
 
 # by the service the earbuds offer, whose end is the model: where the sound
-# modes (7 bytes) and the case's battery are in the state
+# modes (7 bytes), the case's battery and the triple taps (left's; right's is two
+# further) are in the state
 SC_MODELS = {
-    '0cf12d31-fac3-4553-bd80-d6832e7b3947': {'modes': 126, 'case': 139},  # Liberty 4 NC
+    '0cf12d31-fac3-4553-bd80-d6832e7b3947': {'modes': 126, 'case': 139, 'triple': 122},  # Liberty 4 NC
 }
 
 
@@ -88,6 +101,8 @@ def sc_read(model, command, body):
         out['charging'] = ('l' if body[4] == 1 else '') + ('r' if body[5] == 1 else '')
         out['case'] = sc_percent(body[model['case']])
         out['modes'] = body[model['modes']:model['modes'] + 7]
+        taps = (body[model['triple']], body[model['triple'] + 2])
+        out['taps'] = next((name for name, t in SC_TAPS.items() if t == taps), 'other')
     elif command == SC_BATTERY and len(body) >= 2:
         out['left'], out['right'] = sc_percent(body[0]), sc_percent(body[1])
         if len(body) >= 3:
@@ -101,6 +116,26 @@ def sc_read(model, command, body):
 
 def sc_mode_name(modes):
     return SC_MODE_NAMES[modes[0]] if modes and modes[0] < 3 else ''
+
+
+def low_news(told, levels, charging=''):
+    """What to say of levels that have become low, None for nothing. `told` is
+    the set of those said already; one leaves it by being charged again."""
+    new = []
+    for part, level in levels.items():
+        if level is None:
+            continue
+        if level > LOW:
+            told.discard(part)
+        elif part not in told and part[0] not in charging:
+            told.add(part)
+            new.append(part)
+    if not new:
+        return None
+    level = min(levels[part] for part in new)
+    if len(new) > 1:
+        return 'Both earbuds %d%%' % level
+    return '%s %d%%' % ({'left': 'Left earbud', 'right': 'Right earbud'}.get(new[0], 'Battery'), level)
 
 
 # ---- asking the one that runs ---------------------------------------------
@@ -153,6 +188,10 @@ def serve():
             self.registered = {}    # service -> its Profile object
             self.lost = None        # connected when the chip went away
             self.searching = 0
+            self.up = set()         # device paths seen connected
+            self.news = set()       # those the shell is still to hear of
+            self.low = {}           # address -> the parts said to be low
+            self.card_until = 0     # when the shell's banner is gone again
             self.written = None
             self.pending = 0
 
@@ -202,6 +241,8 @@ def serve():
             except dbus.DBusException as e:
                 log('no agent:', e.get_dbus_name(), e.get_dbus_message())
             self.changed()
+            self.up = {p for p, d in self.devices().items() if d.get('Connected')}   # no news
+            self.news = set()
             for path, d in self.devices().items():
                 self.look(path, d)
 
@@ -263,12 +304,32 @@ def serve():
                 mac, self.lost = self.lost, None
                 GLib.timeout_add_seconds(3, lambda: self.connect(mac, lambda _: None) and False)
 
+        def announce(self, path):
+            """A device has connected: said when its levels are here, or without them."""
+            if path not in self.news:
+                return False
+            if self.pairing == path:
+                return True         # not until it is ours
+            self.news.discard(path)
+            if path == self.connected() and self.objects[path][DEVICE].get('Paired'):
+                self.write()
+                self.card_until = time.monotonic() + CARD_SECONDS
+                tell('bt-connected')
+            return False
+
         # -- earbuds that say more
         def look(self, path, d):
             if not d.get('Connected'):
                 self.unlink(path)
                 self.earbuds.pop(path, None)
+                self.up.discard(path)
+                self.news.discard(path)
                 return
+            if path not in self.up:
+                self.up.add(path)
+                self.news.add(path)
+                more = any(str(u) in SC_MODELS for u in d.get('UUIDs', []))
+                GLib.timeout_add_seconds(8 if more else 3, self.announce, path)
             if not d.get('Paired') or not d.get('ServicesResolved') or path in self.links:
                 return
             service = next((str(u) for u in d.get('UUIDs', []) if str(u) in SC_MODELS), None)
@@ -319,6 +380,8 @@ def serve():
                     self.earbuds.setdefault(path, {}).update(sc_read(SC_MODELS[service], command, body))
                 if packets:
                     self.changed()
+                    if self.earbuds[path].get('left') is not None or self.earbuds[path].get('right') is not None:
+                        self.announce(path)
                 return True
             watch = GLib.io_add_watch(s.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, heard)
             self.links[path] = (s, watch, service)
@@ -348,7 +411,16 @@ def serve():
             if not self.pending:
                 self.pending = GLib.timeout_add(150, self.write)
 
+        def say_low(self, mac, name, levels, charging):
+            if time.monotonic() < self.card_until or self.connected() in self.news:
+                return              # its banner shows them now; asked again soon
+            said = low_news(self.low.setdefault(mac, set()), levels, charging)
+            if said:
+                tell('notify Bluetooth|%s|%s' % (said, name.replace('|', ' ')))
+
         def write(self):
+            if self.pending:
+                GLib.source_remove(self.pending)
             self.pending = 0
             path = self.connected()
             d = self.objects[path][DEVICE] if path else {}
@@ -367,10 +439,14 @@ def serve():
                 ('streaming', int(playing)), ('mac', d.get('Address', '')),
                 ('left', show(e.get('left'))), ('right', show(e.get('right'))),
                 ('case', show(e.get('case'))), ('charging', e.get('charging', '')),
-                ('mode', sc_mode_name(e.get('modes')))))
+                ('mode', sc_mode_name(e.get('modes'))), ('taps', e.get('taps', ''))))
             if text != self.written:
                 put(STATE, text)
                 self.written = text
+            if path:
+                self.say_low(str(d.get('Address', '')), name,
+                             {k: e.get(k) for k in ('left', 'right')} if sides else {'battery': battery},
+                             e.get('charging', ''))
             if name:
                 if sides:
                     level = 'left %s  right %s' % tuple(
@@ -465,6 +541,16 @@ def serve():
             GLib.timeout_add(700, lambda: self.say(path, SC_STATE) and False)  # what they made of it
             done('ok')
 
+        def taps(self, name, done):
+            path = self.connected()
+            if name not in SC_TAPS or 'taps' not in self.earbuds.get(path, {}):
+                return done('error: not available')
+            for side, does in enumerate(SC_TAPS[name]):
+                if not self.say(path, SC_SET_TAP, bytes([side, SC_TRIPLE, does])):
+                    return done('error: not connected')
+            GLib.timeout_add(700, lambda: self.say(path, SC_STATE) and False)
+            done('ok')
+
         def command(self, line, done):
             word, _, rest = line.strip().partition(' ')
             if word == 'list':
@@ -475,6 +561,8 @@ def serve():
                 getattr(self, word)(rest, done)
             elif word == 'mode':
                 self.mode(rest, done)
+            elif word == 'taps':
+                self.taps(rest, done)
             else:
                 done('error: what?')
 
@@ -526,6 +614,18 @@ def serve():
         with open(path + '.new', 'w') as f:
             f.write(text)
         os.replace(path + '.new', path)
+
+    def tell(line):
+        """A line to the shell, if it listens."""
+        try:
+            fd = os.open(SHELL, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return
+        try:
+            os.write(fd, line.encode() + b'\n')
+        except OSError:
+            pass
+        os.close(fd)
 
     shown = [None]
 

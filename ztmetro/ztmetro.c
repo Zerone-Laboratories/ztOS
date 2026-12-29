@@ -212,7 +212,10 @@ static int nav_h = NAV_BAR_H;
 #define MAX_CARDS	8	/* apps in the switcher */
 #define VOLUME_H	58
 #define MEDIA_H		74	/* what is playing, and its buttons, under the volume */
-#define OUTPUT_H	44	/* where the sound goes, at the banner's foot: tap for the next */
+#define OUTPUT_H	44	/* where the sound goes: tap for what is under it */
+#define OUTPUT_ROW_H	44	/* another place to play, in the opened banner */
+#define MAX_OUTPUTS	8
+#define BT_CARD_MS	4000	/* the banner for a device that has just connected */
 #define TOAST_H		58	/* a notification's banner, where the volume's goes */
 #define TOAST_MS	4500
 #define MAX_NOTES	12
@@ -1020,6 +1023,20 @@ struct zt_server {
 	char media_title[100], media_artist[80];
 	struct zt_layer volume_layer;
 	struct wl_event_source *volume_timer;
+	/* its output row tapped: the charge, the noise control and the other
+	 * outputs under it, until a touch elsewhere. What was drawn, for the
+	 * finger: from the top of the banner, -1 what is not there. */
+	bool volume_open;
+	double volume_ext;		/* how much the opened part adds */
+	double volume_noise_y, volume_outs_y;
+	double volume_noise_x[4];	/* where each of the three starts, and the end */
+	int volume_n_outs;
+	char volume_outs[MAX_OUTPUTS][160];	/* the sinks' names */
+	/* a Bluetooth device has connected: its name and levels, for a moment */
+	struct zt_layer bt_card_layer;
+	float bt_card_y;		/* 0 shown, minus its height out of sight */
+	double bt_card_h;
+	struct wl_event_source *bt_card_timer;
 	struct wl_event_source *volume_repeat_timer, *volume_pip_timer;
 	int volume_repeat_by;	/* +1 or -1 while a volume key is held, else 0 */
 	/* Lumia Metro top modal dialog */
@@ -1060,6 +1077,9 @@ struct zt_server {
 	bool bt_on, bt_streaming, bt_blink;
 	char bt_name[64];
 	int bt_battery;			/* percent, -1 unknown */
+	int bt_left, bt_right, bt_case;	/* earbuds that say more; -1 unknown */
+	char bt_mac[18], bt_charging[4], bt_mode[16];
+	uint32_t bt_mode_ms;		/* when a finger chose the mode: the file is behind for a moment */
 	bool shade_torch;
 	bool shade_rotation;
 	bool shade_airplane;
@@ -3866,6 +3886,29 @@ static void draw_icon_vector(cairo_t *cr, const char *name, double cx, double cy
 		}
 		cairo_arc(cr, 0, u * 0.45, fmax(1.2, s * 0.08), 0, 2 * M_PI);
 		cairo_fill(cr);
+	} else if (strcmp(name, "headphones") == 0) {
+		cairo_new_path(cr);	/* (text leaves a point behind, which an arc would start from) */
+		cairo_arc(cr, 0, 0, u * 0.68, M_PI, 2 * M_PI);
+		cairo_line_to(cr, u * 0.68, u * 0.3);
+		cairo_move_to(cr, -u * 0.68, 0);
+		cairo_line_to(cr, -u * 0.68, u * 0.3);
+		cairo_stroke(cr);
+		cairo_rectangle(cr, -u * 0.8, u * 0.22, u * 0.32, u * 0.55);
+		cairo_rectangle(cr, u * 0.48, u * 0.22, u * 0.32, u * 0.55);
+		cairo_fill(cr);
+	} else if (strcmp(name, "speaker") == 0) {
+		cairo_move_to(cr, -u * 0.75, -u * 0.25);
+		cairo_line_to(cr, -u * 0.4, -u * 0.25);
+		cairo_line_to(cr, 0, -u * 0.62);
+		cairo_line_to(cr, 0, u * 0.62);
+		cairo_line_to(cr, -u * 0.4, u * 0.25);
+		cairo_line_to(cr, -u * 0.75, u * 0.25);
+		cairo_close_path(cr);
+		cairo_stroke(cr);
+		cairo_arc(cr, 0, 0, u * 0.4, -0.75, 0.75);
+		cairo_stroke(cr);
+		cairo_arc(cr, 0, 0, u * 0.78, -0.75, 0.75);
+		cairo_stroke(cr);
 	} else if (strcmp(name, "bluetooth") == 0) {
 		cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
 		cairo_set_line_join(cr, CAIRO_LINE_JOIN_MITER);
@@ -9027,17 +9070,36 @@ static bool bt_state_read(struct zt_server *server) {
 		return false;
 	}
 	bool on = false, streaming = false;
-	int battery = -1;
+	int battery = -1, left = -1, right = -1, box = -1;
+	char mac[18] = "", charging[4] = "", mode[16] = "";
 	while (fgets(line, sizeof(line), f)) {
 		line[strcspn(line, "\n")] = 0;
 		if (strncmp(line, "on=", 3) == 0) on = line[3] == '1';
+		else if (strncmp(line, "left=", 5) == 0 && line[5]) left = atoi(line + 5);
+		else if (strncmp(line, "right=", 6) == 0 && line[6]) right = atoi(line + 6);
+		else if (strncmp(line, "case=", 5) == 0 && line[5]) box = atoi(line + 5);
+		else if (strncmp(line, "mac=", 4) == 0) snprintf(mac, sizeof(mac), "%.17s", line + 4);
+		else if (strncmp(line, "charging=", 9) == 0) snprintf(charging, sizeof(charging), "%.3s", line + 9);
+		else if (strncmp(line, "mode=", 5) == 0) snprintf(mode, sizeof(mode), "%.15s", line + 5);
 		else if (strncmp(line, "connected=", 10) == 0) snprintf(name, sizeof(name), "%s", line + 10);
 		else if (strncmp(line, "battery=", 8) == 0 && line[8]) battery = atoi(line + 8);
 		else if (strncmp(line, "streaming=", 10) == 0) streaming = line[10] == '1';
 	}
 	fclose(f);
 	bool changed = on != server->bt_on || streaming != server->bt_streaming ||
-		battery != server->bt_battery || strcmp(name, server->bt_name) != 0;
+		battery != server->bt_battery || strcmp(name, server->bt_name) != 0 ||
+		left != server->bt_left || right != server->bt_right || box != server->bt_case ||
+		strcmp(mac, server->bt_mac) != 0 || strcmp(charging, server->bt_charging) != 0;
+	if (server->bt_mode_ms && now_ms() - server->bt_mode_ms > 3000) server->bt_mode_ms = 0;
+	if (!server->bt_mode_ms || strcmp(mac, server->bt_mac) != 0) {
+		changed |= strcmp(mode, server->bt_mode) != 0;
+		memcpy(server->bt_mode, mode, sizeof(mode));
+	}
+	server->bt_left = left;
+	server->bt_right = right;
+	server->bt_case = box;
+	memcpy(server->bt_mac, mac, sizeof(mac));
+	memcpy(server->bt_charging, charging, sizeof(charging));
 	server->bt_on = on;
 	server->shade_bt = on;
 	server->bt_streaming = streaming;
@@ -9046,6 +9108,9 @@ static bool bt_state_read(struct zt_server *server) {
 	return changed;
 }
 
+static void draw_volume(struct zt_server *server);
+static void outputs_refresh(void);
+static int volume_hide(void *data);
 static int net_tick(void *data) {
 	struct zt_server *server = data;
 	if (!server->screen_on || server->width == 0) {
@@ -9089,8 +9154,16 @@ static int net_tick(void *data) {
 	server->net_bytes = bytes ? bytes : 1;
 	server->net_active = active;
 
-	if (bt_state_read(server)) {
+	bool bt_changed = bt_state_read(server);
+	if (bt_changed) {
 		redraw = true;
+	}
+	if (server->volume_open && server->locked) {
+		volume_hide(server);
+	} else if (server->volume_open || (bt_changed && server->volume_y > -10.0f)) {
+		if (bt_changed) outputs_refresh();	/* (it may have come or gone: seen at the next look) */
+		draw_volume(server);
+		damage(server);
 	}
 	live_tick(server);
 	if (server->bt_streaming) {
@@ -15130,6 +15203,10 @@ static void nav_activate(struct zt_server *server, int index) {
 		if (index == NAV_BACK) pc_pad_close(server);	/* the lock drops back */
 		return;
 	}
+	if (server->volume_open) {
+		volume_hide(server);	/* any button puts the opened banner away */
+		if (index == NAV_BACK) return;
+	}
 	if (server->switcher) {
 		switcher_close(server);	/* any button: back to where we were */
 		return;
@@ -15314,7 +15391,6 @@ static void outputs_refresh(void) {
 	run_detached("sh", "-c", OUTPUTS_SH, NULL);
 }
 
-#define MAX_OUTPUTS 8
 struct output_entry { bool current; char name[160], desc[96]; };
 static int outputs_read(struct output_entry *out) {
 	char path[256], line[320];
@@ -15336,49 +15412,236 @@ static int outputs_read(struct output_entry *out) {
 	return n;
 }
 
-/* The next output: made the default, and what plays now moved to it. The name
+/* This output: made the default, and what plays now moved to it. The name
  * reaches the shell as $0, never inside the command. */
-static void output_next(struct zt_server *server) {
+static void output_pick(struct zt_server *server, const char *to) {
 	struct output_entry out[MAX_OUTPUTS];
-	int n = outputs_read(out), cur = 0;
-	if (n < 2) {
-		outputs_refresh();
+	int n = outputs_read(out), pick = -1;
+	for (int i = 0; i < n; i++) {
+		if (strcmp(out[i].name, to) == 0) pick = i;
+	}
+	if (pick < 0) {
+		outputs_refresh();	/* gone since it was drawn */
 		return;
 	}
-	for (int i = 0; i < n; i++) {
-		if (out[i].current) cur = i;
-	}
-	const char *to = out[(cur + 1) % n].name;
 	run_detached("sh", "-c", "pactl set-default-sink \"$0\" && "
 		"pactl list short sink-inputs | cut -f1 | while read -r i; do pactl move-sink-input \"$i\" \"$0\"; done; "
-		OUTPUTS_SH, to);
+		OUTPUTS_SH, out[pick].name);
 	/* the file says so in a moment; the banner says so now */
 	char path[256];
 	const char *runtime = getenv("XDG_RUNTIME_DIR");
 	snprintf(path, sizeof(path), "%s/ztos-outputs", runtime ? runtime : "/tmp");
 	FILE *f = fopen(path, "w");
 	for (int i = 0; f && i < n; i++) {
-		fprintf(f, "%c|%s|%s\n", i == (cur + 1) % n ? '*' : '-', out[i].name, out[i].desc);
+		fprintf(f, "%c|%s|%s\n", i == pick ? '*' : '-', out[i].name, out[i].desc);
 	}
 	if (f) fclose(f);
-	wlr_log(WLR_INFO, "audio output: %s", out[(cur + 1) % n].desc);
+	wlr_log(WLR_INFO, "audio output: %s", out[pick].desc);
+}
+
+/* An output as a person would call it: the phone's own have the sound card's
+ * names ("Built-in Audio Speaker"). */
+static const char *output_label(const struct output_entry *o) {
+	if (strncmp(o->name, "alsa_output.platform", 20) == 0) {
+		if (strstr(o->name, "Speaker") || strstr(o->name, "speaker")) return "phone speaker";
+		if (strstr(o->name, "Headphones") || strstr(o->name, "headphones")) return "headphones";
+	}
+	return o->desc;
+}
+
+static bool output_is_bluetooth(const struct output_entry *o) {
+	return strncmp(o->name, "bluez_output.", 13) == 0;
+}
+
+/* Whether the output is the device ztos-bt-state tells of. */
+static bool output_is_told(struct zt_server *server, const struct output_entry *o) {
+	if (!output_is_bluetooth(o) || strlen(server->bt_mac) != 17 || strlen(o->name) < 13 + 17) return false;
+	for (int i = 0; i < 17; i++) {
+		char c = server->bt_mac[i] == ':' ? '_' : server->bt_mac[i];
+		if (o->name[13 + i] != c) return false;
+	}
+	return true;
+}
+
+/* One number for it: of two earbuds, the one that ends first. -1 unknown. */
+static int bt_charge(struct zt_server *server) {
+	int l = server->bt_left, r = server->bt_right;
+	return l >= 0 && r >= 0 ? (l < r ? l : r) : l >= 0 ? l : r >= 0 ? r : server->bt_battery;
+}
+
+/* The panel both banners are: a near-black one with white and grey on it, or
+ * a light grey one with the theme's ink and darker greys (the accent in both) */
+struct panel_ink { double panel, ink, grey, grey2, track, rule; bool light; };
+static struct panel_ink panel_ink(struct zt_server *server) {
+	return shell_light(server) ? (struct panel_ink){ 0.90, 0.0, 0.40, 0.40, 0.72, 0.78, true } :
+		(struct panel_ink){ 0.12, 1.0, 0.6, 0.62, 0.25, 0.2, false };
+}
+static void set_grey(cairo_t *cr, double v) {
+	cairo_set_source_rgb(cr, v, v, v);
+}
+
+#define BT_PARTS_H 70.0
+/* Its levels, each a number, a name and five steps (what earbuds tell is in
+ * steps of 20 %): left, right and the case, or the one there is. False, and
+ * nothing drawn, when none is known. */
+static bool draw_bt_parts(struct zt_server *server, cairo_t *cr, const struct panel_ink *c, double x, double y, double w) {
+	const struct { const char *name; int level; bool charging; } sides[3] = {
+		{ "left", server->bt_left, strchr(server->bt_charging, 'l') != NULL },
+		{ "right", server->bt_right, strchr(server->bt_charging, 'r') != NULL },
+		{ "case", server->bt_case, false },
+	};
+	bool two = server->bt_left >= 0 || server->bt_right >= 0;
+	if (!two && server->bt_battery < 0) return false;
+	int n = two ? 3 : 1;
+	double gap = 20, pw = (fmin(w, 420) - 2 * gap) / 3;	/* (one is as wide as one of three) */
+	for (int i = 0; i < n; i++) {
+		int level = two ? sides[i].level : server->bt_battery;
+		double px = x + i * (pw + gap);
+		char text[32];
+		if (level < 0) snprintf(text, sizeof(text), "–");
+		else snprintf(text, sizeof(text), "%d%%", level);
+		set_grey(cr, c->ink);
+		draw_text(cr, text, FONT_SEMILIGHT, 30, px, y - 5, 0, 0, false);
+		snprintf(text, sizeof(text), "%s%s", two ? sides[i].name : "battery", two && sides[i].charging ? ", charging" : "");
+		set_grey(cr, c->grey);
+		draw_text(cr, text, FONT_REGULAR, 13, px, y + 37, pw + gap - 4, 0, false);
+		int steps = level <= 0 ? 0 : (level + 19) / 20;
+		double sw = (pw - 4 * 3) / 5;
+		for (int k = 0; k < 5; k++) {
+			if (k >= steps) set_grey(cr, c->track);
+			else if (level > 20) set_grey(cr, c->ink);
+			else if (c->light) cairo_set_source_rgb(cr, 0.77, 0.07, 0.0);
+			else cairo_set_source_rgb(cr, 1.0, 0.35, 0.28);
+			cairo_rectangle(cr, px + k * (sw + 3), y + 60, sw, 5);
+			cairo_fill(cr);
+		}
+	}
+	return true;
+}
+
+static const char *const BT_MODES[3] = { "noise", "transparency", "normal" };
+static const char *const BT_MODE_NAMES[3] = { "noise cancelling", "transparency", "off" };
+
+/* (opened in landscape, there is no room for the track as well) */
+static double volume_media_h(struct zt_server *server) {
+	return server->media && !(server->volume_open && view_h(server) < 500) ? MEDIA_H : 0;
 }
 
 static double banner_h(struct zt_server *server) {
-	return VOLUME_H + (server->media ? MEDIA_H : 0) + OUTPUT_H;
+	return VOLUME_H + volume_media_h(server) + OUTPUT_H + server->volume_ext;
+}
+
+/* What the opened part has and where, before it is drawn: the banner is as
+ * high as this makes it. */
+static void volume_lay_out(struct zt_server *server, const struct output_entry *out, int n_out, int cur) {
+	double top = VOLUME_H + volume_media_h(server) + OUTPUT_H, y = top;
+	server->volume_noise_y = server->volume_outs_y = -1;
+	server->volume_n_outs = 0;
+	if (server->volume_open) {
+		bool bt = cur >= 0 && output_is_bluetooth(&out[cur]), told = cur >= 0 && output_is_told(server, &out[cur]);
+		if (bt) y += told && bt_charge(server) >= 0 ? BT_PARTS_H + 14 : 32;
+		if (told && server->bt_mode[0]) {
+			server->volume_noise_y = y;
+			y += 62;
+		}
+		int room = (int)((view_h(server) - y - 40) / OUTPUT_ROW_H);
+		for (int i = 0; i < n_out && server->volume_n_outs < room; i++) {
+			if (i == cur) continue;
+			snprintf(server->volume_outs[server->volume_n_outs++], sizeof(server->volume_outs[0]), "%s", out[i].name);
+		}
+		if (server->volume_n_outs) {
+			server->volume_outs_y = y;
+			y += 34 + server->volume_n_outs * OUTPUT_ROW_H + 4;
+		}
+	}
+	server->volume_ext = y - top;
+}
+
+static void draw_volume_open(struct zt_server *server, cairo_t *cr, const struct panel_ink *c,
+		const struct output_entry *out, int n_out, int cur) {
+	double y = VOLUME_H + volume_media_h(server) + OUTPUT_H, w = area_w(server) - 32;
+	if (cur >= 0 && output_is_bluetooth(&out[cur]) &&
+			!(output_is_told(server, &out[cur]) && draw_bt_parts(server, cr, c, 16, y, w))) {
+		set_grey(cr, c->grey);
+		draw_text(cr, "battery level not known", FONT_REGULAR, 13.5, 16, y, w, 0, false);
+	}
+	if (server->volume_noise_y >= 0) {
+		y = server->volume_noise_y;
+		set_grey(cr, c->grey);
+		draw_text(cr, "noise control", FONT_REGULAR, 13, 16, y, 0, 0, false);
+		double size = 17.5, gap = 20, sum = 0, x = 16;
+		for (int m = 0; m < 3; m++) sum += text_width(BT_MODE_NAMES[m], FONT_SEMILIGHT, size);
+		if (sum + 2 * gap > w) size *= (w - 2 * gap) / sum;
+		for (int m = 0; m < 3; m++) {
+			if (strcmp(server->bt_mode, BT_MODES[m]) == 0) set_rgb(cr, server->accent);
+			else set_grey(cr, c->ink);
+			draw_text(cr, BT_MODE_NAMES[m], FONT_SEMILIGHT, size, x, y + 21, 0, 0, false);
+			server->volume_noise_x[m] = x - gap / 2;
+			x += text_width(BT_MODE_NAMES[m], FONT_SEMILIGHT, size) + gap;
+		}
+		server->volume_noise_x[3] = x;
+	}
+	if (server->volume_outs_y < 0) return;
+	y = server->volume_outs_y;
+	set_grey(cr, c->rule);
+	cairo_rectangle(cr, 16, y, w, 1);
+	cairo_fill(cr);
+	set_grey(cr, c->grey);
+	draw_text(cr, "play on", FONT_REGULAR, 13, 16, y + 11, 0, 0, false);
+	y += 34;
+	for (int k = 0; k < server->volume_n_outs; k++, y += OUTPUT_ROW_H) {
+		for (int i = 0; i < n_out; i++) {
+			if (strcmp(out[i].name, server->volume_outs[k]) != 0) continue;
+			set_grey(cr, c->ink);
+			draw_icon(cr, output_is_bluetooth(&out[i]) ? "headphones" : "speaker", 16 + 10, y + OUTPUT_ROW_H / 2.0, 20);
+			draw_text(cr, output_label(&out[i]), FONT_SEMILIGHT, 19, 46, y + 9, w - 30 - 56, 0, false);
+			if (output_is_told(server, &out[i]) && bt_charge(server) >= 0) {
+				char text[16];
+				snprintf(text, sizeof(text), "%d%%", bt_charge(server));
+				draw_text(cr, text, FONT_REGULAR, 13.5,
+					16 + w - text_width(text, FONT_REGULAR, 13.5), y + 13, 0, 0, false);
+			}
+		}
+	}
+}
+
+/* The banner's time is `ms` from now; opened, it has none. */
+static void volume_linger(struct zt_server *server, int ms) {
+	wl_event_source_timer_update(server->volume_timer, server->volume_open ? 0 : ms);
+}
+
+/* A finger under the banner's output row: a noise control, or another output. */
+static void volume_open_tap(struct zt_server *server, double x, double y) {
+	if (server->volume_noise_y >= 0 && y >= server->volume_noise_y + 8 && y < server->volume_noise_y + 62) {
+		for (int m = 0; m < 3; m++) {
+			if (x < server->volume_noise_x[m] || x >= server->volume_noise_x[m + 1]) continue;
+			hap(server, HAP_TAP, HG_SYSTEM);
+			snprintf(server->bt_mode, sizeof(server->bt_mode), "%s", BT_MODES[m]);
+			server->bt_mode_ms = now_ms() | 1;
+			run_detached("ztos-bt-state", "mode", BT_MODES[m], NULL);
+		}
+	} else if (server->volume_outs_y >= 0 && y >= server->volume_outs_y + 34) {
+		int k = (int)((y - server->volume_outs_y - 34) / OUTPUT_ROW_H);
+		if (k < server->volume_n_outs) {
+			hap(server, HAP_TAP, HG_SYSTEM);
+			output_pick(server, server->volume_outs[k]);
+		}
+	}
 }
 
 /* (the volume and notification banners span the apps' area of the view) */
 static void draw_volume(struct zt_server *server) {
 	cairo_t *cr;
+	struct output_entry out[MAX_OUTPUTS];
+	int n_out = outputs_read(out), cur = -1;
+	for (int i = 0; i < n_out; i++) {
+		if (out[i].current) cur = i;
+	}
+	volume_lay_out(server, out, n_out, cur);
 	double height = banner_h(server);
 	struct zt_buffer *buffer = zt_buffer_create(server, area_w(server), height, &cr);
-	/* dark: a near-black panel with white and grey on it; light: a light grey
-	 * panel with the theme's ink and darker greys (the accent in both) */
-	bool light = shell_light(server);
-	double panel = light ? 0.90 : 0.12, ink = light ? 0.0 : 1.0;
-	double grey = light ? 0.40 : 0.6, grey2 = light ? 0.40 : 0.62;
-	double track = light ? 0.72 : 0.25, rule = light ? 0.78 : 0.2;
+	struct panel_ink c = panel_ink(server);
+	double panel = c.panel, ink = c.ink, grey = c.grey, grey2 = c.grey2, track = c.track, rule = c.rule;
 	cairo_set_source_rgb(cr, panel, panel, panel);
 	cairo_paint(cr);
 	char text[16];
@@ -15394,7 +15657,7 @@ static void draw_volume(struct zt_server *server) {
 	set_rgb(cr, server->accent);
 	cairo_rectangle(cr, 16, VOLUME_H - 9, (area_w(server) - 32) * level / (double)VOLUME_MAX, 3);
 	cairo_fill(cr);
-	if (server->media) {
+	if (volume_media_h(server) > 0) {
 		/* What is playing, as the phone has it under the volume: the track
 		 * and who it is by, and to the right back, play or pause, on. */
 		double y = VOLUME_H, bw = 46, bx = area_w(server) - 16 - 3 * bw, cy = y + 30;
@@ -15429,25 +15692,76 @@ static void draw_volume(struct zt_server *server) {
 			cairo_fill(cr);
 		}
 	}
-	/* where it plays: the output's name, and the way to the next one */
-	struct output_entry out[MAX_OUTPUTS];
-	int n_out = outputs_read(out);
-	const char *where = "phone";
-	for (int i = 0; i < n_out; i++) {
-		if (out[i].current) where = out[i].desc;
-	}
-	double oy = height - OUTPUT_H;
+	/* where it plays, its charge, and the arrow to what is under it */
+	double oy = VOLUME_H + volume_media_h(server), right = area_w(server) - 16;
+	bool bt = cur >= 0 && output_is_bluetooth(&out[cur]);
 	cairo_set_source_rgb(cr, rule, rule, rule);
 	cairo_rectangle(cr, 16, oy, area_w(server) - 32, 1);
 	cairo_fill(cr);
 	cairo_set_source_rgb(cr, ink, ink, ink);
-	draw_icon(cr, "music", 16 + 9, oy + OUTPUT_H / 2, 16);
-	draw_text(cr, where, FONT_REGULAR, 13.5, 40, oy + 13, area_w(server) - 40 - 96, 0, false);
-	if (n_out > 1) {
-		set_rgb(cr, server->accent);
-		draw_text(cr, "change ›", FONT_SEMIBOLD, 13.5, area_w(server) - 16 - 70, oy + 13, 70, 0, false);
+	draw_icon(cr, bt ? "headphones" : "speaker", 16 + 9, oy + OUTPUT_H / 2, 18);
+	if ((bt || n_out > 1) && !server->locked) {
+		double d = server->volume_open ? -1 : 1, ax = right - 6, ay = oy + OUTPUT_H / 2.0;
+		cairo_set_line_width(cr, 1.6);
+		cairo_move_to(cr, ax - 5, ay - d * 2.5);
+		cairo_line_to(cr, ax, ay + d * 2.5);
+		cairo_line_to(cr, ax + 5, ay - d * 2.5);
+		cairo_stroke(cr);
+		right -= 24;
 	}
+	if (bt && !server->volume_open && output_is_told(server, &out[cur]) && bt_charge(server) >= 0) {
+		snprintf(text, sizeof(text), "%d%%", bt_charge(server));
+		right -= text_width(text, FONT_REGULAR, 13.5);
+		draw_text(cr, text, FONT_REGULAR, 13.5, right, oy + 13, 0, 0, false);
+		right -= 10;
+	}
+	draw_text(cr, cur >= 0 ? output_label(&out[cur]) : "phone", FONT_REGULAR, 13.5, 42, oy + 13, right - 42, 0, false);
+	if (server->volume_open) draw_volume_open(server, cr, &c, out, n_out, cur);
 	zt_buffer_show(server, &server->volume_layer, buffer, cr, area_w(server), height);
+}
+
+/* A Bluetooth device has connected: its name and its levels come down from
+ * the top for a moment, over the lock screen too. */
+static void draw_bt_card(struct zt_server *server) {
+	bool levels = server->bt_left >= 0 || server->bt_right >= 0 || server->bt_battery >= 0;
+	server->bt_card_h = levels ? 68 + BT_PARTS_H + 12 : 68;
+	struct panel_ink c = panel_ink(server);
+	cairo_t *cr;
+	struct zt_buffer *buffer = zt_buffer_create(server, area_w(server), server->bt_card_h, &cr);
+	set_grey(cr, c.panel);
+	cairo_paint(cr);
+	set_grey(cr, c.ink);
+	draw_icon(cr, "headphones", 16 + 14, 34, 28);
+	draw_text(cr, server->bt_name, FONT_SEMILIGHT, 21, 58, 8, area_w(server) - 58 - 16, 0, false);
+	set_grey(cr, c.grey);
+	draw_text(cr, "connected", FONT_REGULAR, 13, 58, 37, 0, 0, false);
+	draw_bt_parts(server, cr, &c, 16, 70, area_w(server) - 32);
+	zt_buffer_show(server, &server->bt_card_layer, buffer, cr, area_w(server), server->bt_card_h);
+}
+
+static bool bt_card_shown(struct zt_server *server) {
+	return server->bt_card_h > 0 && server->bt_card_y > 1.0f - (float)server->bt_card_h;
+}
+
+static int bt_card_hide(void *data) {
+	struct zt_server *server = data;
+	if (bt_card_shown(server)) animate(server, &server->bt_card_y, (float)-server->bt_card_h, 180, 0, false);
+	return 0;
+}
+
+static void bt_card_show(struct zt_server *server) {
+	bt_state_read(server);
+	/* (the volume's banner says the same, and a dark screen stays dark) */
+	if (!server->bt_name[0] || !server->screen_on || server->width == 0 || server->volume_y > -10.0f ||
+			server->dialog_open || server->splash) {
+		return;
+	}
+	bool shown = bt_card_shown(server);
+	draw_bt_card(server);
+	if (!shown) snap(server, &server->bt_card_y, (float)-server->bt_card_h);
+	animate(server, &server->bt_card_y, 0.0f, 200, 0, false);
+	wl_event_source_timer_update(server->bt_card_timer, BT_CARD_MS);
+	damage(server);
 }
 
 /* A notification: a banner in the accent colour drops from the top, as the
@@ -15849,7 +16163,8 @@ static void uninstall_item(struct zt_server *server, int index) {
 
 static int volume_hide(void *data) {
 	struct zt_server *server = data;
-	animate(server, &server->volume_y, (float)-(VOLUME_H + MEDIA_H + OUTPUT_H), 180, 0, false);
+	server->volume_open = false;	/* (what it was drawn as goes up as it is) */
+	animate(server, &server->volume_y, (float)-(VOLUME_H + MEDIA_H + OUTPUT_H + server->volume_ext), 180, 0, false);
 	return 0;
 }
 
@@ -15875,9 +16190,10 @@ static void volume_step(struct zt_server *server, int by) {
     config_keep(server->volume_is_media ? "media_volume" : "ring_volume",
         (*level * 100 + VOLUME_MAX - 1) / VOLUME_MAX);
     outputs_refresh();	/* a headset may have come or gone: for the next look */
+    bt_card_hide(server);
     draw_volume(server);
     animate(server, &server->volume_y, 0.0f, 140, 0, false);
-    wl_event_source_timer_update(server->volume_timer, server->media ? 4000 : 2000);
+    volume_linger(server, server->media ? 4000 : 2000);
     if (server->volume_is_media) {
         char percent[16];
         snprintf(percent, sizeof(percent), "%d%%", *level * 100 / VOLUME_MAX);
@@ -16149,6 +16465,7 @@ static void screen_set(struct zt_server *server, bool on) {
 		return;
 	}
 	if (!on && server->auth_active) auth_finish(server);
+	if (!on && server->volume_open) volume_hide(server);
 	if (!on && server->poweroff_state == PO_OPEN) poweroff_dismiss(server);
 	bool demoloop = demoloop_active();
 	/* Freeze completes before the display-off transition can let zrn-sleepd
@@ -17520,7 +17837,8 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 	bool in_area = server->orient == 0 || (x >= area_x(server) && x < area_x(server) + area_w(server));
 	if (server->volume_y > -10.0f && y < banner_h(server) && !server->locked && in_area) {
 		/* the volume banner: its three buttons work the player */
-		if (server->media && y >= VOLUME_H && y < VOLUME_H + MEDIA_H) {
+		double oy = VOLUME_H + volume_media_h(server);
+		if (y >= VOLUME_H && y < oy) {
 			/* (the banner spans the apps' area: draw_volume) */
 			double bw = 46, bx = area_w(server) - 16 - 3 * bw, bxv = x - area_x(server);
 			int k = bxv < bx ? -1 : (int)((bxv - bx) / bw);
@@ -17535,14 +17853,32 @@ static void touch_begin(struct zt_server *server, int32_t id, double px, double 
 				}
 			}
 		}
-		if (y >= banner_h(server) - OUTPUT_H) {
-			/* the output row: on to the next one */
+		if (y >= oy && y < oy + OUTPUT_H) {
+			/* the output row: what is under it, or that put away */
 			hap(server, HAP_TAP, HG_SYSTEM);
-			output_next(server);
+			server->volume_open = !server->volume_open;
+			outputs_refresh();
+			bt_state_read(server);
+			draw_volume(server);
+			if (server->volume_ext <= 0) server->volume_open = false;	/* nothing there */
+			damage(server);
+		} else if (y >= oy + OUTPUT_H) {
+			volume_open_tap(server, x - area_x(server), y);
 			draw_volume(server);
 			damage(server);
 		}
-		wl_event_source_timer_update(server->volume_timer, 4000);
+		volume_linger(server, 4000);
+		p->role = ROLE_NONE;
+		return;
+	}
+	if (server->volume_open) {
+		volume_hide(server);	/* a finger elsewhere puts the opened banner away, and only that */
+		p->role = ROLE_NONE;
+		return;
+	}
+	if (bt_card_shown(server) && !server->locked && in_area && y < server->bt_card_h + server->bt_card_y) {
+		wl_event_source_timer_update(server->bt_card_timer, 0);
+		bt_card_hide(server);
 		p->role = ROLE_NONE;
 		return;
 	}
@@ -19959,11 +20295,11 @@ static void ctl_command(struct zt_server *server, char *line) {
 		snprintf(server->media_title, sizeof(server->media_title), "%s", server->media ? f[1] : "");
 		snprintf(server->media_artist, sizeof(server->media_artist), "%s", server->media ? f[2] : "");
 		if (server->width > 0 && server->screen_on) {
-			if (server->media && server->media_playing && (!was || !played || new_track)) {
+			if (server->media && server->media_playing && (!was || !played || new_track) && !bt_card_shown(server)) {
 				/* something started: the banner comes down to say what */
 				draw_volume(server);
 				animate(server, &server->volume_y, 0.0f, 140, 0, false);
-				wl_event_source_timer_update(server->volume_timer, 4000);
+				volume_linger(server, 4000);
 			} else if (server->volume_y > -10.0f) {
 				draw_volume(server);
 				damage(server);
@@ -19990,6 +20326,8 @@ static void ctl_command(struct zt_server *server, char *line) {
 			draw_shade(server);
 		}
 		damage(server);
+	} else if (strcmp(line, "bt-connected") == 0) {
+		bt_card_show(server);	/* from ztos-bt-state, whose file has its levels */
 	} else if (strncmp(line, "notifyq ", 8) == 0) {
 		/* notifyq APP|TITLE|TEXT: as notify, without alerting */
 		char *bar = strchr(line + 8, '|'), *second = bar ? strchr(bar + 1, '|') : NULL;
@@ -20428,6 +20766,24 @@ static bool ringing_key(struct zt_server *server, uint32_t keycode) {
 	return true;
 }
 
+/* The keys of a headset or a keyboard that work the player, dark or locked
+ * too. (Bluetooth's come here only while mpris-proxy is not there to hand
+ * them to the player itself.) True if it was one. */
+static bool media_key(struct zt_server *server, uint32_t keycode, bool pressed) {
+	const char *what;
+	switch (keycode) {
+	case KEY_PLAYPAUSE: case KEY_MEDIA: what = "play-pause"; break;
+	case KEY_PLAYCD: case KEY_PLAY: what = "play"; break;
+	case KEY_PAUSECD: what = "pause"; break;
+	case KEY_STOPCD: what = "stop"; break;
+	case KEY_NEXTSONG: what = "next"; break;
+	case KEY_PREVIOUSSONG: what = "previous"; break;
+	default: return false;
+	}
+	if (pressed) run_detached("playerctl", what, NULL, NULL);
+	return true;
+}
+
 static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 	struct zt_keyboard *keyboard = wl_container_of(listener, keyboard, key);
 	struct zt_server *server = keyboard->server;
@@ -20446,6 +20802,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data) {
 		swallowed_key = event->keycode;
 		return;
 	}
+	if (media_key(server, event->keycode, event->state == WL_KEYBOARD_KEY_STATE_PRESSED)) return;
 	if (event->keycode == KEY_POWER) {
 		if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
 			if ((server->poweroff_state == PO_SLIDING_OUT || server->poweroff_state == PO_GOODBYE) &&
@@ -22733,6 +23090,9 @@ static void rot_relayout(struct zt_server *server) {
 	}
 	if (server->volume_y > 1.0f - (float)banner_h(server)) {
 		draw_volume(server);
+	}
+	if (bt_card_shown(server)) {
+		draw_bt_card(server);
 	}
 	if (server->toast_y > 0.02f) {
 		draw_toast(server);
@@ -25223,6 +25583,9 @@ static void render_frame(struct zt_server *server) {
 	}
 	/* the banners and the dialog: in the view frame, across the apps' area */
 	view_begin(server);
+	if (bt_card_shown(server) && server->bt_card_layer.tex) {
+		layer_draw(server, &server->bt_card_layer, area_x(server), server->bt_card_y, 1.0f);
+	}
 	if (server->volume_y > 1.0f - (float)banner_h(server) && server->volume_layer.tex) {
 		layer_draw(server, &server->volume_layer, area_x(server), server->volume_y, 1.0f);
 	}
@@ -26252,6 +26615,7 @@ int main(int argc, char *argv[]) {
 	wl_event_source_timer_update(server.net_timer, 3000);
 	server.st_plug = 1.0f;
 	server.charging = on_charger();
+	server.bt_card_timer = wl_event_loop_add_timer(server.loop, bt_card_hide, &server);
 	server.toast_timer = wl_event_loop_add_timer(server.loop, toast_hide, &server);
 	server.pc_verify_timer = wl_event_loop_add_timer(server.loop, pc_verify_late, &server);
 	server.pc_status_timer = wl_event_loop_add_timer(server.loop, pc_status_late, &server);
@@ -26355,6 +26719,9 @@ int main(int argc, char *argv[]) {
 	 * knows again (the tile signals are in the old shell's memory) */
 	run_detached("sh", "-c", "if pgrep -x ztnotifyd >/dev/null; then pkill -USR1 -x ztnotifyd; else exec ztnotifyd; fi", NULL);
 	run_detached("sh", "-c", "pgrep -x ztos-bt-state >/dev/null || exec /usr/local/bin/ztos-bt-state", NULL);
+	/* BlueZ's bridge between a headset and the players: its buttons reach the
+	 * one that plays, and it is told whether anything does */
+	run_detached("systemctl", "--user", "start", "mpris-proxy.service");
 	/* whether Bluetooth is on, for its quick action (bluetoothd keeps it
 	 * across restarts) */
 	FILE *bt = popen("timeout 2 bluetoothctl show 2>/dev/null", "r");

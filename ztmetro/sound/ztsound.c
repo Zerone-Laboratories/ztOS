@@ -630,6 +630,25 @@ static double draw_fx(cairo_t *cr) {
 	return y + 50;
 }
 
+/* The charge of a Bluetooth output, as ztos-bt-state has it: of two earbuds
+ * the one that ends first. -1: not known, or another output. */
+static int out_charge(const struct out *o) {
+	if (strncmp(o->name, "bluez_output.", 13) != 0) return -1;
+	char path[256], line[160], mac[18] = "";
+	int battery = -1, left = -1, right = -1;
+	const char *rt = getenv("XDG_RUNTIME_DIR");
+	snprintf(path, sizeof(path), "%s/ztos-bt", rt ? rt : "/tmp");
+	FILE *f = fopen(path, "r");
+	while (f && fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "battery=%d", &battery) == 1 || sscanf(line, "left=%d", &left) == 1 ||
+			sscanf(line, "right=%d", &right) == 1 || sscanf(line, "mac=%17s", mac) == 1) continue;
+	}
+	if (f) fclose(f);
+	for (char *c = mac; *c; c++) if (*c == ':') *c = '_';
+	if (strlen(mac) != 17 || strncmp(o->name + 13, mac, 17) != 0) return -1;
+	return left >= 0 && right >= 0 ? (left < right ? left : right) : left >= 0 ? left : right >= 0 ? right : battery;
+}
+
 static double draw_out(cairo_t *cr) {
 	double y = zmc_pivot_next(cr, "output", "equalizer", A_OPEN, P_EQ);
 	char line[200];
@@ -645,6 +664,8 @@ static double draw_out(cairo_t *cr) {
 		bool picked = !autosel && !strcmp(S.output, S.out[i].name);
 		snprintf(line, sizeof(line), "%s%s profile%s%s", picked ? "chosen by you, " : "", S.out[i].profile,
 			S.out[i].pinned ? " (set by you)" : "", S.out[i].current ? ", playing" : "");
+		int charge = out_charge(&S.out[i]);
+		if (charge >= 0) snprintf(line + strlen(line), sizeof(line) - strlen(line), ", %d%% charged", charge);
 		y = zmc_entry(cr, y, S.out[i].desc, line, A_OUT_DEV, i);
 	}
 	y += 8;
@@ -975,12 +996,15 @@ int main(int argc, char **argv) {
 		return 2;
 	}
 	int first = P_EQ;
-	if (argc == 2) {
+	if (argc == 2 || argc == 3) {
 		for (size_t i = 0; i < sizeof(PAGES) / sizeof(PAGES[0]); i++) {
 			if (!strcmp(PAGES[i].name, argv[1])) first = PAGES[i].page;
 		}
 	}
 	S.edit_i = S.active_i;
+	for (int i = 0; argc == 3 && i < N_PROFILES; i++) {
+		if (!strcmp(PROFILE[i], argv[2])) S.edit_i = i;	/* ztsound equalizer bluetooth */
+	}
 	zmc_every(500, tick);
 	return zmc_run(&app, first);
 }

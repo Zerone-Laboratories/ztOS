@@ -78,6 +78,7 @@ enum page {
 	PAGE_WIFI_NET,	/* one network: its state, its address, forgetting it */
 	PAGE_DATE,
 	PAGE_BLUETOOTH,
+	PAGE_BT_DEVICE,	/* one device: its levels, noise control, forgetting it */
 	PAGE_ACCENTS,	/* the accent picker, full screen */
 	PAGE_WALLS,	/* the background photo picker: categories, then one */
 	PAGE_NAVIGATION,
@@ -111,10 +112,12 @@ enum action {
 	ACT_WG_GET,		/* arg: the collection's picture to download and set */
 	ACT_WG_CANCEL,
 	ACT_BT_POWER,
-	ACT_BT_DEVICE,		/* arg: which device: pair, connect or disconnect it */
+	ACT_BT_DEVICE,		/* arg: which device: its page, or pair with it */
+	ACT_BT_LINK,		/* arg: which device: pair, connect or disconnect it */
 	ACT_BT_FORGET,		/* arg: which device */
 	ACT_BT_SCAN,
 	ACT_BT_MODE,		/* arg: which noise control of the earbuds */
+	ACT_BT_TAPS,		/* three taps on an earbud: the volume, or nothing */
 	ACT_BT_MENU,		/* an item of a held device's menu */
 	ACT_BT_MENU_CLOSE,
 	ACT_COLUMNS,
@@ -2310,7 +2313,7 @@ static void bt_refresh(const char *first) {
 	bt_len = 0;
 	bt.loading = true;
 	zmc_watch_fd(fileno(bt_pipe), bt_ready, NULL);
-	if (zmc.page == PAGE_BLUETOOTH && first) {
+	if ((zmc.page == PAGE_BLUETOOTH || zmc.page == PAGE_BT_DEVICE) && first) {
 		zmc_busy(true);	/* (the hub's line fills in by itself) */
 	}
 }
@@ -2343,7 +2346,8 @@ static void bt_summary(char *out, size_t size) {
  * (-1 and "": not said). */
 struct bt_more {
 	int battery, left, right, box;
-	char mac[18], charging[4], mode[16];
+	bool streaming;
+	char mac[18], charging[4], mode[16], taps[8];
 };
 static struct bt_more bt_more(void) {
 	struct bt_more m = { .battery = -1, .left = -1, .right = -1, .box = -1 };
@@ -2358,38 +2362,63 @@ static struct bt_more bt_more(void) {
 		*value++ = 0;
 		int number = isdigit((unsigned char)*value) ? atoi(value) : -1;
 		if (strcmp(line, "battery") == 0) m.battery = number;
+		else if (strcmp(line, "streaming") == 0) m.streaming = number == 1;
 		else if (strcmp(line, "left") == 0) m.left = number;
 		else if (strcmp(line, "right") == 0) m.right = number;
 		else if (strcmp(line, "case") == 0) m.box = number;
 		else if (strcmp(line, "mac") == 0) snprintf(m.mac, sizeof(m.mac), "%.17s", value);
 		else if (strcmp(line, "charging") == 0) snprintf(m.charging, sizeof(m.charging), "%.3s", value);
+		else if (strcmp(line, "taps") == 0) snprintf(m.taps, sizeof(m.taps), "%.7s", value);
 		else if (strcmp(line, "mode") == 0) snprintf(m.mode, sizeof(m.mode), "%.15s", value);
 	}
 	if (f) fclose(f);
 	return m;
 }
 
-/* "Left 80%, right 100%, case 60%", and which of them charge */
-static void bt_levels(const struct bt_more *m, char *out, size_t size) {
-	size_t n = 0;
-	const struct { const char *name; int level; bool charging; } part[] = {
+/* One number for it: of two earbuds, the one that ends first. -1: not said. */
+static int bt_charge(const struct bt_more *m) {
+	if (m->left >= 0 && m->right >= 0) return m->left < m->right ? m->left : m->right;
+	return m->left >= 0 ? m->left : m->right >= 0 ? m->right : m->battery;
+}
+
+/* Its levels, each a number, a name and five steps, as the shell's banner has
+ * them: left, right and the case, or the one there is. */
+static double draw_bt_parts(cairo_t *cr, double y, const struct bt_more *m) {
+	const struct { const char *name; int level; bool charging; } sides[3] = {
 		{ "left", m->left, strchr(m->charging, 'l') != NULL },
 		{ "right", m->right, strchr(m->charging, 'r') != NULL },
 		{ "case", m->box, false },
 	};
-	out[0] = 0;
-	for (int i = 0; i < 3; i++) {
-		if (part[i].level < 0 || n >= size) continue;
-		n += (size_t)snprintf(out + n, size - n, "%s%s %d%%%s", n ? ", " : "", part[i].name, part[i].level,
-			part[i].charging ? " (charging)" : "");
+	bool two = m->left >= 0 || m->right >= 0;
+	double gap = 20, w = (fmin(zmc.width - 2 * MARGIN, 420) - 2 * gap) / 3;
+	for (int i = 0; i < (two ? 3 : 1); i++) {
+		int level = two ? sides[i].level : m->battery;
+		double x = MARGIN + i * (w + gap), step = (w - 4 * 3) / 5;
+		char text[32];
+		if (level < 0) snprintf(text, sizeof(text), "–");
+		else snprintf(text, sizeof(text), "%d%%", level);
+		zmc_fg(cr);
+		zmc_text(cr, text, FONT_SEMILIGHT, 32, x, y, 0);
+		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+		snprintf(text, sizeof(text), "%s%s", two ? sides[i].name : "battery",
+			two && sides[i].charging ? ", charging" : "");
+		zmc_text_line(cr, text, FONT_REGULAR, 13, x, y + 44, w + gap - 4);
+		for (int k = 0; k < 5; k++) {
+			if (level <= 0 || k >= (level + 19) / 20) cairo_set_source_rgba(cr, 0.5, 0.5, 0.5, 0.45);
+			else if (level > 20) zmc_fg(cr);
+			else cairo_set_source_rgb(cr, 0.92, 0.25, 0.18);
+			cairo_rectangle(cr, x + k * (step + 3), y + 68, step, 5);
+			cairo_fill(cr);
+		}
 	}
-	if (out[0]) out[0] = (char)toupper((unsigned char)out[0]);
+	return y + 92;
 }
 
 static const char *const BT_MODES[] = { "noise", "transparency", "normal" };
 static const char *const BT_MODE_NAMES[] = { "noise cancelling", "transparency", "off" };
 
 static int bt_menu = -1;	/* the device whose menu is open, or -1 */
+static char bt_page[18];	/* the address of the one whose page is open */
 
 /* As Windows Phone 8.1 has it: "Status" with its switch, the line that says
  * the phone can be found, then the devices in one flat list, the name large
@@ -2417,13 +2446,12 @@ static double draw_bluetooth(cairo_t *cr) {
 	for (int i = 0; i < bt.n; i++) {
 		struct bt_device *d = &bt.dev[i];
 		zmc_fg(cr);
-		zmc_text_line(cr, d->name, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN);
-		char line[64], levels[96] = "";
+		zmc_text_line(cr, d->name, FONT_SEMILIGHT, 26, MARGIN, y, zmc.width - 2 * MARGIN - 20);
+		char line[64];
 		bool told = d->connected && strcmp(d->mac, more.mac) == 0;
 		any_connected |= d->connected;
-		if (told) bt_levels(&more, levels, sizeof(levels));
-		if (told && more.battery >= 0 && !levels[0]) {
-			snprintf(line, sizeof(line), "Connected, battery %d%%", more.battery);
+		if (told && bt_charge(&more) >= 0) {
+			snprintf(line, sizeof(line), "Connected, %d%%", bt_charge(&more));
 		} else {
 			snprintf(line, sizeof(line), "%s", d->connected ? "Connected" : d->paired ? "Not connected" :
 				"Tap to pair");
@@ -2434,34 +2462,21 @@ static double draw_bluetooth(cairo_t *cr) {
 			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 		}
 		zmc_text(cr, line, FONT_REGULAR, 14, MARGIN, y + 34, 0);
+		if (d->paired) {
+			/* it has a page */
+			double x = zmc.width - MARGIN - 8, cy = y + 28;
+			zmc_fg(cr);
+			cairo_set_line_width(cr, 1.8);
+			cairo_move_to(cr, x, cy - 7);
+			cairo_line_to(cr, x + 7, cy);
+			cairo_line_to(cr, x, cy + 7);
+			cairo_stroke(cr);
+		}
 		zmc_add_hit(0, y - 4, zmc.width, 64, ACT_BT_DEVICE, i);
 		if (i == bt_menu) {
 			menu_at = y + 60;
 		}
 		y += 70;
-		if (levels[0]) {
-			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-			zmc_text(cr, levels, FONT_REGULAR, 14, MARGIN, y - 16, 0);
-			y += 20;
-		}
-		if (told && more.mode[0]) {
-			/* the three of them, the one in use in the accent colour */
-			cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-			zmc_text(cr, "Noise control", FONT_REGULAR, 14, MARGIN, y - 2, 0);
-			double x = MARGIN;
-			for (int m = 0; m < 3; m++) {
-				double w = zmc_text_width(BT_MODE_NAMES[m], FONT_SEMILIGHT, 18);
-				if (strcmp(more.mode, BT_MODES[m]) == 0) {
-					zmc_set_rgb(cr, ACCENTS[app.accent].color);
-				} else {
-					zmc_fg(cr);
-				}
-				zmc_text_line(cr, BT_MODE_NAMES[m], FONT_SEMILIGHT, 18, x, y + 20, w + 8);
-				zmc_add_hit(x - 8, y + 10, w + 16, 44, ACT_BT_MODE, m);
-				x += w + 26;
-			}
-			y += 66;
-		}
 	}
 	if (any_connected) {
 		/* not by itself while something is connected: see ztos-bt-state */
@@ -2480,6 +2495,67 @@ static double draw_bluetooth(cairo_t *cr) {
 	return y + 20;
 }
 
+/* One device: what it says of itself, and what can be done with it. */
+static double draw_bt_device(cairo_t *cr) {
+	double y = zmc_header(cr, "device"), w = zmc.width - 2 * MARGIN;
+	int which = -1;
+	for (int i = 0; i < bt.n; i++) {
+		if (strcmp(bt.dev[i].mac, bt_page) == 0) which = i;
+	}
+	if (which < 0) {
+		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+		zmc_text(cr, bt.loading ? "Looking…" : "It is no longer here.", FONT_REGULAR, 14, MARGIN, y, w);
+		return y + 40;
+	}
+	struct bt_device *d = &bt.dev[which];
+	struct bt_more more = bt_more();
+	bool told = d->connected && strcmp(d->mac, more.mac) == 0;
+	zmc_fg(cr);
+	y += zmc_text(cr, d->name, FONT_SEMILIGHT, 28, MARGIN, y, w) + 4;
+	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+	y += zmc_text(cr, told && more.streaming ? "Connected, playing sound" : d->connected ? "Connected" :
+		"Not connected", FONT_REGULAR, 14, MARGIN, y, w) + 14;
+	if (bt.status[0]) {
+		zmc_set_rgb(cr, ACCENTS[app.accent].color);
+		y += zmc_text(cr, bt.status, FONT_REGULAR, 14, MARGIN, y, w) + 14;
+	}
+	if (told && bt_charge(&more) >= 0) {
+		y = draw_bt_parts(cr, y, &more);
+	} else if (d->connected) {
+		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+		y += zmc_text(cr, "Battery level not known", FONT_REGULAR, 14, MARGIN, y, w) + 16;
+	}
+	if (told && more.mode[0]) {
+		/* the three of them, the one in use in the accent colour */
+		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+		zmc_text(cr, "Noise control", FONT_REGULAR, 14, MARGIN, y, 0);
+		double x = MARGIN;
+		for (int m = 0; m < 3; m++) {
+			double tw = zmc_text_width(BT_MODE_NAMES[m], FONT_SEMILIGHT, 18);
+			if (strcmp(more.mode, BT_MODES[m]) == 0) {
+				zmc_set_rgb(cr, ACCENTS[app.accent].color);
+			} else {
+				zmc_fg(cr);
+			}
+			zmc_text_line(cr, BT_MODE_NAMES[m], FONT_SEMILIGHT, 18, x, y + 22, tw + 8);
+			zmc_add_hit(x - 8, y + 12, tw + 16, 44, ACT_BT_MODE, m);
+			x += tw + 22;
+		}
+		y += 70;
+	}
+	if (told && more.taps[0]) {
+		y = zmc_switch(cr, y, "Triple tap for volume", strcmp(more.taps, "volume") == 0, ACT_BT_TAPS);
+		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
+		y += zmc_text(cr, "Left turns it down, right turns it up. The earbuds keep this, with other phones too.",
+			FONT_REGULAR, 13, MARGIN, y - 6, w) + 14;
+	}
+	if (strncmp(d->icon, "audio", 5) == 0) {
+		y = zmc_entry(cr, y, "sound settings", "equalizer for Bluetooth", ACT_OPEN_SOUND, 1);
+	}
+	zmc_button(cr, MARGIN, y + 6, 130, d->connected ? "disconnect" : "connect", ACT_BT_LINK, which);
+	return zmc_button(cr, MARGIN + 142, y + 6, 100, "delete", ACT_BT_FORGET, which) + 20;
+}
+
 /* The list at once, for --render. */
 static void bt_load(void) {
 	FILE *f = popen(BT_QUERY, "r");
@@ -2489,12 +2565,23 @@ static void bt_load(void) {
 	bt_parse(bt_buf);
 }
 
+/* No device chosen (the page opened by its name): the connected one, or any. */
+static void bt_page_first(void) {
+	for (int i = bt.n - 1; i >= 0; i--) {
+		if (bt.dev[i].connected || (bt.dev[i].paired && !bt_page[0])) {
+			snprintf(bt_page, sizeof(bt_page), "%.17s", bt.dev[i].mac);
+		}
+	}
+}
+
 /* While the page is open: the list every 3 s, and every 15 s a search (of 8 s,
  * which ztos-bt-state leaves out while a device is connected). */
 static void bt_tick(void) {
 	static int ticks;
 	if (zmc.page == PAGE_BLUETOOTH && bt_menu < 0 && !bt_pipe) {
 		bt_refresh(bt.on && ++ticks % 5 == 0 ? BT_SEARCH : NULL);
+	} else if (zmc.page == PAGE_BT_DEVICE && !bt_pipe) {
+		bt_refresh(NULL);
 	}
 }
 
@@ -3599,6 +3686,7 @@ static double render_page_content(cairo_t *cr, int p) {
 	case PAGE_DISPLAY: return draw_display(cr);
 	case PAGE_WIFI: return draw_wifi(cr);
 	case PAGE_BLUETOOTH: return draw_bluetooth(cr);
+	case PAGE_BT_DEVICE: return draw_bt_device(cr);
 	case PAGE_MOBILE: return draw_mobile(cr);
 	case PAGE_AUDIO: return draw_audio(cr);
 	case PAGE_BATTERY: return draw_battery(cr);
@@ -3862,7 +3950,7 @@ static void activate(int action, int arg) {
 		int which = bt_menu;
 		bt_menu = -1;
 		if (which < 0 || which >= bt.n) break;
-		activate(arg == 1 ? ACT_BT_FORGET : ACT_BT_DEVICE, which);
+		activate(arg == 1 ? ACT_BT_FORGET : ACT_BT_LINK, which);
 		return;
 	}
 	case ACT_BT_SCAN:
@@ -3877,7 +3965,21 @@ static void activate(int action, int arg) {
 		bt_refresh(cmd);
 		break;
 	}
+	case ACT_BT_TAPS: {
+		struct bt_more more = bt_more();
+		bt_refresh(strcmp(more.taps, "volume") == 0 ? "ztos-bt-state taps none; sleep 1.2" :
+			"ztos-bt-state taps volume; sleep 1.2");
+		break;
+	}
 	case ACT_BT_DEVICE:
+		if (arg >= 0 && arg < bt.n && bt.dev[arg].paired) {
+			snprintf(bt_page, sizeof(bt_page), "%.17s", bt.dev[arg].mac);
+			bt.status[0] = 0;
+			zmc_go(PAGE_BT_DEVICE, 1);
+			break;
+		}
+		/* fall through: a new one, to pair with */
+	case ACT_BT_LINK:
 	case ACT_BT_FORGET: {
 		if (arg < 0 || arg >= bt.n || !bt_mac_ok(bt.dev[arg].mac)) break;
 		struct bt_device *d = &bt.dev[arg];
@@ -3885,6 +3987,7 @@ static void activate(int action, int arg) {
 		if (action == ACT_BT_FORGET) {
 			snprintf(cmd, sizeof(cmd), "bluetoothctl remove %s >/dev/null 2>&1", d->mac);
 			snprintf(bt.status, sizeof(bt.status), "forgot %.60s", d->name);
+			if (zmc.page == PAGE_BT_DEVICE) zmc_go(PAGE_BLUETOOTH, -1);
 		} else if (d->connected) {
 			snprintf(cmd, sizeof(cmd), "bluetoothctl disconnect %s >/dev/null 2>&1; echo ok", d->mac);
 			snprintf(bt.status, sizeof(bt.status), "disconnecting %.60s…", d->name);
@@ -4221,7 +4324,7 @@ static void activate(int action, int arg) {
 		}
 		break;
 	case ACT_OPEN_SOUND:
-		if (system("ztsound >/dev/null 2>&1 &") != 0) {}
+		if (system(arg == 1 ? "ztsound equalizer bluetooth >/dev/null 2>&1 &" : "ztsound >/dev/null 2>&1 &") != 0) {}
 		break;
 	case ACT_VIBE_PREVIEW:
 		ringtone_stop();
@@ -4481,6 +4584,10 @@ static bool back(void) {
 		zmc_redraw();
 		return true;
 	}
+	if (zmc.page == PAGE_BT_DEVICE) {
+		zmc_go(PAGE_BLUETOOTH, -1);
+		return true;
+	}
 	if (zmc.page == PAGE_WIFI_NET) {
 		zmc_go(PAGE_WIFI, -1);
 		return true;
@@ -4552,6 +4659,9 @@ static void arrived(int page) {
 		bt_menu = -1;
 		bt_refresh("bluetoothctl discoverable on >/dev/null 2>&1; " BT_SEARCH);
 		zmc_every(3000, bt_tick);
+	} else if (page == PAGE_BT_DEVICE) {
+		bt_refresh(NULL);
+		zmc_every(3000, bt_tick);
 	} else if (page == PAGE_MAIN) {
 		bt_refresh(NULL);	/* the hub's line says whether it is on */
 	}
@@ -4598,7 +4708,7 @@ static const struct zmc_app settings = {
 /* Pages by name: --render PAGE, and `ztsettings PAGE` (Hyperscan opens one). */
 static const struct { const char *name; enum page page; } pages[] = {
 	{ "date", PAGE_DATE }, { "main", PAGE_MAIN }, { "apps", PAGE_APPS }, { "installed-apps", PAGE_INSTALLED_APPS }, { "theme", PAGE_THEME }, { "accents", PAGE_ACCENTS }, { "wallpapers", PAGE_WALLS }, { "wallget", PAGE_WALLGET }, { "display", PAGE_DISPLAY },
-	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
+	{ "wifi", PAGE_WIFI }, { "bluetooth", PAGE_BLUETOOTH }, { "bluetooth-device", PAGE_BT_DEVICE }, { "mobile", PAGE_MOBILE }, { "audio", PAGE_AUDIO },
 	{ "battery", PAGE_BATTERY }, { "cpu", PAGE_CPU }, { "vm", PAGE_VM },
 	{ "gpu", PAGE_GPU }, { "keyboard", PAGE_KEYBOARD }, { "about", PAGE_ABOUT },
 	{ "perf", PAGE_PERF }, { "power", PAGE_POWER }, { "boost", PAGE_BOOST }, { "dev", PAGE_DEV }, { "haptics", PAGE_HAPTICS }, { "quick", PAGE_QUICK }, { "apn", PAGE_APN }, { "wifijoin", PAGE_WIFI_JOIN }, { "wifinet", PAGE_WIFI_NET },
@@ -4620,7 +4730,8 @@ static int render_to_file(const char *name, const char *path) {
 				wifi_load();
 			}
 			if (pages[i].page == PAGE_INSTALLED_APPS) installed_load();
-			if (pages[i].page == PAGE_BLUETOOTH) bt_load();
+			if (pages[i].page == PAGE_BLUETOOTH || pages[i].page == PAGE_BT_DEVICE) bt_load();
+			if (pages[i].page == PAGE_BT_DEVICE) bt_page_first();
 			if (pages[i].page == PAGE_BOOST) ib_render_prepare();
 			if (pages[i].page == PAGE_POWER) sleep_load();
 			if (pages[i].page == PAGE_DROIDLOOM) droidloom_load();
@@ -4653,6 +4764,10 @@ int main(int argc, char **argv) {
 	if (argc == 2 && page_named(argv[1]) >= 0) {
 		int page = page_named(argv[1]);
 		if (page == PAGE_WIFI) wifi_load();
+		if (page == PAGE_BT_DEVICE) {
+			bt_load();
+			bt_page_first();
+		}
 		if (page == PAGE_INSTALLED_APPS) installed_load();
 		if (page == PAGE_DROIDLOOM) droidloom_load();
 		if (page == PAGE_WALLGET) wg_start();
