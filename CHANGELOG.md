@@ -21,8 +21,9 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
   noise control, on the soundcore Liberty 4 NC. Pairings are kept, and the phone does not
   search by itself while a device is connected.
 - **Earbuds in the shell.** The volume banner shows the charge of the earbuds in
-  use; its output row opens to left, right and case, noise control, and the other
-  outputs to play on (it used to step to the next one). A banner shows the levels
+  use, or of a connected headset while another output plays; its output row opens to
+  left, right and case, noise control, and the other outputs to play on (it used to
+  step to the next one). A banner shows the levels
   when a device connects, over the lock screen too, and one notice per charge says
   that a side is at 20 %. Settings > Bluetooth has a page per device.
 - **Taps on earbuds and headset buttons** play, pause and skip: the shell takes the

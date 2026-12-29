@@ -1077,6 +1077,7 @@ struct zt_server {
 	bool bt_on, bt_streaming, bt_blink;
 	char bt_name[64];
 	int bt_battery;			/* percent, -1 unknown */
+	bool bt_audio;			/* it is for sound: not a keyboard or a mouse */
 	int bt_left, bt_right, bt_case;	/* earbuds that say more; -1 unknown */
 	char bt_mac[18], bt_charging[4], bt_mode[16];
 	uint32_t bt_mode_ms;		/* when a finger chose the mode: the file is behind for a moment */
@@ -9069,7 +9070,7 @@ static bool bt_state_read(struct zt_server *server) {
 	if (!f) {
 		return false;
 	}
-	bool on = false, streaming = false;
+	bool on = false, streaming = false, audio = false;
 	int battery = -1, left = -1, right = -1, box = -1;
 	char mac[18] = "", charging[4] = "", mode[16] = "";
 	while (fgets(line, sizeof(line), f)) {
@@ -9080,13 +9081,14 @@ static bool bt_state_read(struct zt_server *server) {
 		else if (strncmp(line, "case=", 5) == 0 && line[5]) box = atoi(line + 5);
 		else if (strncmp(line, "mac=", 4) == 0) snprintf(mac, sizeof(mac), "%.17s", line + 4);
 		else if (strncmp(line, "charging=", 9) == 0) snprintf(charging, sizeof(charging), "%.3s", line + 9);
+		else if (strncmp(line, "audio=", 6) == 0) audio = line[6] == '1';
 		else if (strncmp(line, "mode=", 5) == 0) snprintf(mode, sizeof(mode), "%.15s", line + 5);
 		else if (strncmp(line, "connected=", 10) == 0) snprintf(name, sizeof(name), "%s", line + 10);
 		else if (strncmp(line, "battery=", 8) == 0 && line[8]) battery = atoi(line + 8);
 		else if (strncmp(line, "streaming=", 10) == 0) streaming = line[10] == '1';
 	}
 	fclose(f);
-	bool changed = on != server->bt_on || streaming != server->bt_streaming ||
+	bool changed = on != server->bt_on || audio != server->bt_audio || streaming != server->bt_streaming ||
 		battery != server->bt_battery || strcmp(name, server->bt_name) != 0 ||
 		left != server->bt_left || right != server->bt_right || box != server->bt_case ||
 		strcmp(mac, server->bt_mac) != 0 || strcmp(charging, server->bt_charging) != 0;
@@ -9095,6 +9097,7 @@ static bool bt_state_read(struct zt_server *server) {
 		changed |= strcmp(mode, server->bt_mode) != 0;
 		memcpy(server->bt_mode, mode, sizeof(mode));
 	}
+	server->bt_audio = audio;
 	server->bt_left = left;
 	server->bt_right = right;
 	server->bt_case = box;
@@ -15469,6 +15472,15 @@ static int bt_charge(struct zt_server *server) {
 	return l >= 0 && r >= 0 ? (l < r ? l : r) : l >= 0 ? l : r >= 0 ? r : server->bt_battery;
 }
 
+/* Whether the banner has a headset's charge to show: the output's (cur, NULL
+ * for none), or, when that is not Bluetooth, the connected one's. The sound
+ * engine's own sink stands before the headset's, and a headset may be
+ * connected while the speaker plays. */
+static bool bt_charge_shown(struct zt_server *server, const struct output_entry *cur) {
+	return bt_charge(server) >= 0 && (cur && output_is_bluetooth(cur) ? output_is_told(server, cur) :
+		server->bt_audio && server->bt_name[0]);
+}
+
 /* The panel both banners are: a near-black one with white and grey on it, or
  * a light grey one with the theme's ink and darker greys (the accent in both) */
 struct panel_ink { double panel, ink, grey, grey2, track, rule; bool light; };
@@ -15481,6 +15493,7 @@ static void set_grey(cairo_t *cr, double v) {
 }
 
 #define BT_PARTS_H 70.0
+#define BT_NAME_H 26.0	/* whose levels they are, when the sound goes elsewhere */
 /* Its levels, each a number, a name and five steps (what earbuds tell is in
  * steps of 20 %): left, right and the case, or the one there is. False, and
  * nothing drawn, when none is known. */
@@ -15538,9 +15551,11 @@ static void volume_lay_out(struct zt_server *server, const struct output_entry *
 	server->volume_noise_y = server->volume_outs_y = -1;
 	server->volume_n_outs = 0;
 	if (server->volume_open) {
-		bool bt = cur >= 0 && output_is_bluetooth(&out[cur]), told = cur >= 0 && output_is_told(server, &out[cur]);
-		if (bt) y += told && bt_charge(server) >= 0 ? BT_PARTS_H + 14 : 32;
-		if (told && server->bt_mode[0]) {
+		bool bt = cur >= 0 && output_is_bluetooth(&out[cur]);
+		bool charge = bt_charge_shown(server, cur >= 0 ? &out[cur] : NULL);
+		if (charge) y += (bt ? 0 : BT_NAME_H) + BT_PARTS_H + 14;
+		else if (bt) y += 32;
+		if (server->bt_mode[0] && (charge || (bt && output_is_told(server, &out[cur])))) {
 			server->volume_noise_y = y;
 			y += 62;
 		}
@@ -15560,8 +15575,15 @@ static void volume_lay_out(struct zt_server *server, const struct output_entry *
 static void draw_volume_open(struct zt_server *server, cairo_t *cr, const struct panel_ink *c,
 		const struct output_entry *out, int n_out, int cur) {
 	double y = VOLUME_H + volume_media_h(server) + OUTPUT_H, w = area_w(server) - 32;
-	if (cur >= 0 && output_is_bluetooth(&out[cur]) &&
-			!(output_is_told(server, &out[cur]) && draw_bt_parts(server, cr, c, 16, y, w))) {
+	bool bt = cur >= 0 && output_is_bluetooth(&out[cur]);
+	if (bt_charge_shown(server, cur >= 0 ? &out[cur] : NULL)) {
+		if (!bt) {
+			set_grey(cr, c->grey);
+			draw_text(cr, server->bt_name, FONT_REGULAR, 13.5, 16, y, w, 0, false);
+			y += BT_NAME_H;
+		}
+		draw_bt_parts(server, cr, c, 16, y, w);
+	} else if (bt) {
 		set_grey(cr, c->grey);
 		draw_text(cr, "battery level not known", FONT_REGULAR, 13.5, 16, y, w, 0, false);
 	}
@@ -15700,7 +15722,8 @@ static void draw_volume(struct zt_server *server) {
 	cairo_fill(cr);
 	cairo_set_source_rgb(cr, ink, ink, ink);
 	draw_icon(cr, bt ? "headphones" : "speaker", 16 + 9, oy + OUTPUT_H / 2, 18);
-	if ((bt || n_out > 1) && !server->locked) {
+	bool headset = bt_charge_shown(server, cur >= 0 ? &out[cur] : NULL);
+	if ((bt || headset || n_out > 1) && !server->locked) {
 		double d = server->volume_open ? -1 : 1, ax = right - 6, ay = oy + OUTPUT_H / 2.0;
 		cairo_set_line_width(cr, 1.6);
 		cairo_move_to(cr, ax - 5, ay - d * 2.5);
@@ -15709,10 +15732,15 @@ static void draw_volume(struct zt_server *server) {
 		cairo_stroke(cr);
 		right -= 24;
 	}
-	if (bt && !server->volume_open && output_is_told(server, &out[cur]) && bt_charge(server) >= 0) {
+	if (headset && !server->volume_open) {
 		snprintf(text, sizeof(text), "%d%%", bt_charge(server));
 		right -= text_width(text, FONT_REGULAR, 13.5);
 		draw_text(cr, text, FONT_REGULAR, 13.5, right, oy + 13, 0, 0, false);
+		if (!bt) {
+			right -= 14;	/* the headset's, not that of the output named here */
+			draw_icon(cr, "headphones", right, oy + OUTPUT_H / 2, 15);
+			right -= 8;
+		}
 		right -= 10;
 	}
 	draw_text(cr, cur >= 0 ? output_label(&out[cur]) : "phone", FONT_REGULAR, 13.5, 42, oy + 13, right - 42, 0, false);

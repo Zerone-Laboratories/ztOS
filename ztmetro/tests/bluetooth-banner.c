@@ -150,6 +150,34 @@ int main(int argc, char **argv) {
 	state("on=1\nconnected=Headphones\nbattery=55\nstreaming=0\nmac=00:11:22:33:44:55\n", "*|" BUDS_OUT "-|" SPEAKER);
 	draw("one-level");
 
+	/* a headset while the sound engine's sink, or the speaker, is the output:
+	 * its charge all the same, closed and opened */
+#define OVER_EAR "on=1\nconnected=Philips TAH8506\nbattery=30\nstreaming=0\nmac=00:11:22:33:44:55\n"
+	s.volume_open = false;
+	state(OVER_EAR "audio=1\n", "*|ztos-eq|ztOS Sound\n-|" SPEAKER);
+	draw("engine");
+	assert(banner_h(&s) == VOLUME_H + OUTPUT_H);
+	tap(100, VOLUME_H + 20);
+	draw("engine-open");
+	assert(s.volume_open && s.volume_noise_y < 0 && s.volume_n_outs == 1);
+	assert(s.volume_outs_y == VOLUME_H + OUTPUT_H + BT_NAME_H + BT_PARTS_H + 14);
+	s.volume_open = false;
+	state(OVER_EAR "audio=1\n", "*|" SPEAKER);
+	tap(100, VOLUME_H + 20);
+	assert(s.volume_open && s.volume_ext > 0);	/* the only output, and still something to tell */
+	/* a keyboard's charge is not the sound's business */
+	state(OVER_EAR "audio=0\n", "*|" SPEAKER);
+	draw("keyboard");
+	assert(s.volume_ext == 0);
+	/* earbuds' noise control too, in landscape as well */
+	state(BUDS "left=80\nright=60\ncase=100\nmode=noise\naudio=1\n", "*|" SPEAKER "-|" BUDS_OUT);
+	draw("speaker-earbuds");
+	assert(s.volume_noise_y > 0 && s.volume_n_outs == 1);
+	s.height = 360;
+	draw("speaker-earbuds-landscape");
+	assert(banner_h(&s) <= 360);
+	s.height = 760;
+
 	/* landscape: it fits, by leaving the track out */
 	state(BUDS "left=80\nright=60\ncase=100\ncharging=\nmode=noise\n", "-|" SPEAKER "*|" BUDS_OUT);
 	s.media = true;

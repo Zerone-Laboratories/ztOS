@@ -4,6 +4,7 @@ starts it. It listens to BlueZ and
 
 * writes $XDG_RUNTIME_DIR/ztos-bt when something changes:
     on=0|1  connected=NAME  battery=PERCENT  streaming=0|1  mac=MAC
+    audio=0|1 (it is for sound: not a keyboard or a mouse)
   and for earbuds whose own protocol it knows
     left= right= case= (percent)  charging=l|r|lr  mode=noise|transparency|normal
     taps=volume|none|other (what three taps do)
@@ -445,7 +446,8 @@ def serve():
                 ('streaming', int(playing)), ('mac', d.get('Address', '')),
                 ('left', show(e.get('left'))), ('right', show(e.get('right'))),
                 ('case', show(e.get('case'))), ('charging', e.get('charging', '')),
-                ('mode', sc_mode_name(e.get('modes'))), ('taps', e.get('taps', ''))))
+                ('mode', sc_mode_name(e.get('modes'))), ('taps', e.get('taps', '')),
+                ('audio', int(str(d.get('Icon', '')).startswith('audio')))))
             if text != self.written:
                 put(STATE, text)
                 self.written = text
