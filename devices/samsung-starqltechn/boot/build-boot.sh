@@ -71,8 +71,13 @@ if [ ! -f "$UB/u-boot.bin" ]; then
 	done
 	echo "boot: building U-Boot $UBOOT_VER for starqltechn"
 	# a 2023 tree with today's compilers: their newer warnings are not errors
-	U="make -C $UB ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc KCFLAGS=-Wno-error"
+	U="make -C $UB ARCH=arm CROSS_COMPILE=aarch64-linux-gnu- HOSTCC=gcc HOSTLDLIBS=-lcrypto KCFLAGS=-Wno-error"
 	$U starqltechn_defconfig > /dev/null
+	# its host tools use OpenSSL to sign images, which nothing here does, with the
+	# engine API that OpenSSL 4 no longer has: left out (the certificate reading
+	# that stays in mkimage still wants libcrypto, HOSTLDLIBS)
+	"$UB/scripts/config" --file "$UB/.config" --disable TOOLS_LIBCRYPTO
+	$U olddefconfig > /dev/null
 	$U -j"$(nproc)" > "$W/u-boot.log" 2>&1 || { tail -30 "$W/u-boot.log" >&2; exit 1; }
 fi
 
