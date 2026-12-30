@@ -1,0 +1,9 @@
+# Example system drop-in: /etc/systemd/system/droidloomd.service.d/10-tuning.conf
+# Tune MemoryHigh / MemoryMax / MemorySwapMax for your device RAM (example: 4 GB RAM).
+[Service]
+MemoryHigh=2400M
+MemoryMax=2800M
+MemorySwapMax=3072M
+CPUWeight=100
+Environment=DROIDLOOM_BIG_CPUS=6,7
+Environment=DROIDLOOM_LITTLE_CPUS=0,1,2,3,4,5

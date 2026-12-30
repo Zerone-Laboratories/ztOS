@@ -1,0 +1,207 @@
+{
+  "id": "samsung-b0s",
+  "name": "Samsung Galaxy S22 Ultra",
+  "maker": "Samsung",
+  "model": "SM-S908B",
+  "codename": "b0s",
+  "maintainer": "JeyKul",
+  "contact": "JeyKul - GitHub, Telegram, etc",
+  "added": "2026-12-03",
+  "summary": "Mainline Kernel 7.3.0\nStraight from sboot -> Kernel\nRuns OK, very much at beginning",
+  "photo": "photo.jpg",
+  "photo_caption": "",
+  "specs": [
+    [
+      "SoC",
+      "Exynos 2200"
+    ],
+    [
+      "CPU",
+      "Exynos 2200"
+    ],
+    [
+      "GPU",
+      "Samsung Xclipse 920"
+    ],
+    [
+      "RAM",
+      "12GB RAM"
+    ],
+    [
+      "Storage",
+      "512GB"
+    ],
+    [
+      "Display",
+      "6.8 in, Dynamic AMOLED 2X, 1440 x 3080 Pixel"
+    ],
+    [
+      "Battery",
+      "5000 mAh"
+    ],
+    [
+      "Kernel",
+      "7.3.0"
+    ],
+    [
+      "Released",
+      "25.02.2026 (DD.MM.YYYY)"
+    ]
+  ],
+  "install": {
+    "markdown": "> **Developer preview. This erases the phone.** Everything in userdata (apps, photos, accounts) is\n> deleted, and Linux is written to the `boot` partition. Never touched: EFS/IMEI (`efs`, `sec_efs`,\n> `cpefs`), `param`, `radio`, the bootloader, `vbmeta` and `recovery` (TWRP stays, so you can\n> always get back).\n> Only the **SM-S908B (Exynos 2200)**. The Snapdragon S22 Ultra will not work.\n\n> Note: This guide has NOT been tested yet. Once ztOS reaches more usability it'll be finished up and fixed up.\n\n> Note: This has been fully made by AI but carefully tested by a Human - I'm trying my best to test everything that can break. We're careful on things that can break the whole phone.\n\n## What you need\n\n- A Linux computer (Arch Linux) with 30 GB free\n- A USB data cable, and the phone charged above 50%\n- The phone's own stock firmware: the Wi-Fi and GPU firmware are copied from it and cannot be shipped\n\n## 1. Install the tools on your computer\n\n```sh\nsudo pacman -S --needed git android-tools base-devel bc python aarch64-linux-gnu-gcc clang lld meson ninja\n```\n\n## 2. Get the S22 Ultra port\n\n```sh\ngit clone https://github.com/JeyKul/s22u-mainline.git\ncd s22u-mainline\ntools/setup.sh\n```\n\n## 3. Unlock the bootloader (Pre OneUI 8.0)\n\n1. Settings → About phone → Software information: tap **Build number** 7 times.\n2. Settings → Developer options: turn on **OEM unlocking**.\n3. Turn the phone off. Hold **Volume Up + Volume Down** and plug in the USB cable.\n4. In the warning screen, **long-press Volume Up** to unlock. The phone erases itself and restarts.\n\n## 4. Install TWRP\n\nFlash the ExtremeXT TWRP for the S22 Ultra (b0s) from Download mode with Odin or `odin4`\n(<link to the TWRP image>), then boot into it: **Volume Up + Power** while the phone starts.\n\n## 5. Build Linux\n\n```sh\ntools/build-kernel.sh config\ninitramfs/build.sh\ntools/mkboot-direct.sh\n```\n\n## 6. Install Linux (phone in TWRP, connected by USB)\n\n```sh\ntools/install-rootfs.sh --yes-erase-userdata\ntools/flash-boot.sh out/boot-direct.img\n```\n\nThe phone restarts into Linux. Your computer gets a USB network connection to it at `172.16.42.1`.\n\n## 7. Install ztOS (phone running Linux)\n\n```sh\ntools/install-wifi-fw.sh        # Wi-Fi firmware from your phone's vendor partition\ntools/mesa-cross.sh all         # the Xclipse 920 GPU driver\n<copy the ztOS root to /ztos on the phone>\ntools/ztos-layer.sh             # adds the S22 Ultra parts to ztOS\ntools/ztos-layer.sh --default   # boot ztOS from now on\n```\n\nRestart the phone. ztOS starts on the Start screen.\n\n## If something goes wrong\n\n| What you see | What to do |\n|---|---|\n| Phone is stuck on a black screen or does not respond | Hold **Volume Down + Power** for about 7 s to restart it |\n| You want TWRP | Hold **Volume Up** for 2 s while Linux runs, or Volume Up + Power while the phone starts |\n| You want the Linux desktop back instead of ztOS | In TWRP: `adb shell rm /data/.b0s-root`, then restart |\n| No Wi-Fi | Run `tools/install-wifi-fw.sh` again with the phone in Linux |\n| You want Android back | Flash the stock firmware with Odin (all four files). This also replaces TWRP |\n\nGPU, CPU and Wi-Fi so far:\n- GPU: two causes found and fixed:\n  - Xwayland and GravityMark were loading the distro Mesa. The Xclipse Mesa is now the system default.\n  - The Xclipse has no GDS. RADV's pipeline-statistics query (GDS) hung GravityMark on frame 2, and FMASK hung MSAA rendering. Both are off now.\n- GPU, still open: GravityMark still hangs at a later point, not found yet. A sampled CTS run (88k tests) is in the background with a hardware watchdog, so whole-phone freezes now restart the phone on their own. The newest hangs are in the sparse-binding descriptor-buffer tests.\n- CPU: the low Geekbench scores come from ztOS's zrnperfd. It was written for the S9's two clusters and held the X2 at 576–1066 MHz unless the program was the front app. It's disabled on the b0s; the kernel's schedutil and thermal limits control the clocks now. I haven't rerun Geekbench yet, because CTS is using the phone.\n- Wi-Fi: the Wi-Fi firmware, NVRAM and CLM blob are already Samsung's own, taken from your vendor partition. \"Load the stock libs\" probably means porting Samsung's bcmdhd driver instead of brcmfmac; that's next once CTS is done."
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "partial",
+      "notes": "Some GPU-Intense apps make the phone lock up because of missing instructions."
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "working",
+      "notes": "Volume up is GPIO, others are PMIC keys"
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "partial",
+      "notes": "It works and ztOS can even partially sleep, but it doesnt scale on intensity of app yet."
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "partial",
+      "notes": "Works, but only ~18.5W charging"
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "broken",
+      "notes": "It can connect, but it doesnt work yet"
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "Modem",
+      "status": "broken",
+      "notes": "Not yet worked on"
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "untested",
+      "notes": "Took a look at it, no driver yet"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "untested",
+      "notes": "Took a look at it, no driver yet"
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "working",
+      "notes": "Works, not yet linked to any function"
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "untested",
+      "notes": "Not yet worked on, no driver yet"
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "untested",
+      "notes": "not tested as of now"
+    },
+    {
+      "category": "Input",
+      "feature": "SPEN",
+      "status": "working",
+      "notes": "Works in theory- not yet added to any input on screen"
+    }
+  ],
+  "notes": []
+}

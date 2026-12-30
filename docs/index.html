@@ -23,7 +23,7 @@
 <meta name="twitter:description" content="ztOS is an open-source phone operating system with Windows Phone 8.1's look and motion (the ztMETRO shell), on Arch Linux ARM and mainline Linux. Runs on the Galaxy S9, in QEMU, and on phones postmarketOS supports, with Android apps through Waydroid.">
 <meta name="twitter:image" content="https://ztos.online/og.jpg">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://ztos.online/#website","url":"https://ztos.online/","name":"ztOS","inLanguage":"en-AU","publisher":{"@id":"https://ztos.online/#org"}},{"@type":"Organization","@id":"https://ztos.online/#org","name":"Zerone Laboratories","url":"https://ztos.online/","logo":"https://ztos.online/favicon.svg","sameAs":["https://github.com/Zerone-Laboratories"]},{"@type":"SoftwareApplication","name":"ztOS","applicationCategory":"OperatingSystem","operatingSystem":"Linux (aarch64)","softwareVersion":"0.2.0 BETA-1","description":"ztOS is an open-source phone operating system with Windows Phone 8.1's look and motion (the ztMETRO shell), on Arch Linux ARM and mainline Linux. Runs on the Galaxy S9, in QEMU, and on phones postmarketOS supports, with Android apps through Waydroid.","url":"https://ztos.online/","image":"https://ztos.online/og.jpg","license":"https://www.gnu.org/licenses/gpl-3.0.html","downloadUrl":"https://github.com/Zerone-Laboratories/ztOS","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@id":"https://ztos.online/#org"}}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"WebSite","@id":"https://ztos.online/#website","url":"https://ztos.online/","name":"ztOS","inLanguage":"en-AU","publisher":{"@id":"https://ztos.online/#org"}},{"@type":"Organization","@id":"https://ztos.online/#org","name":"Zerone Laboratories","url":"https://ztos.online/","logo":"https://ztos.online/favicon.svg","sameAs":["https://github.com/Zerone-Laboratories"]},{"@type":"SoftwareApplication","name":"ztOS","applicationCategory":"OperatingSystem","operatingSystem":"Linux (aarch64)","softwareVersion":"0.2.3 BETA-1.3","description":"ztOS is an open-source phone operating system with Windows Phone 8.1's look and motion (the ztMETRO shell), on Arch Linux ARM and mainline Linux. Runs on the Galaxy S9, in QEMU, and on phones postmarketOS supports, with Android apps through Waydroid.","url":"https://ztos.online/","image":"https://ztos.online/og.jpg","license":"https://www.gnu.org/licenses/gpl-3.0.html","downloadUrl":"https://github.com/Zerone-Laboratories/ztOS","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"author":{"@id":"https://ztos.online/#org"}}]}</script>
 <meta name="ztos-submit" content="https://ztos-device-submit.ztos.workers.dev/submit">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -352,6 +352,7 @@
           <li><a href="#install-help">If something goes wrong</a></li>
         </ul>
       </li>
+      <li><a href="#desktop">ALPHA Desktop Release</a></li>
       <li><a href="#screens">Screenshots</a></li>
       <li><a href="#ztmetro">ztMETRO</a></li>
       <li><a href="#apps">Apps</a></li>
@@ -385,19 +386,20 @@
         <div class="actions">
           <a class="btn" href="https://devices.ztos.online">View Device List</a>
           <a class="btn ghost" href="#installing">Install it</a>
+          <a class="btn ghost" href="#desktop">ALPHA Desktop Release</a>
           <a class="btn ghost" href="https://github.com/Zerone-Laboratories/ztOS">View the source</a>
         </div>
       </div>
       <aside class="infobox" aria-label="At a glance">
         <div class="cap">ztOS at a glance</div>
         <dl>
-          <dt>Version</dt><dd>0.2.1 beta 1.1</dd>
+          <dt>Version</dt><dd>0.2.3 beta 1.3</dd>
           <dt>Shell</dt><dd>ztMETRO</dd>
           <dt>Base</dt><dd>Arch Linux ARM, systemd</dd>
           <dt>Kernel</dt><dd>Mainline Linux 7.1</dd>
           <dt>Devices</dt><dd>The <a href="#devices">device list</a>, QEMU; others through <a href="#ztconflo">ztConflo</a></dd>
           <dt>Graphics</dt><dd>Mesa Panfrost, OpenGL ES 3.1 on the S9's Mali-G72</dd>
-          <dt>Apps</dt><dd>Native C apps, and Python and Qt through the SDK</dd>
+          <dt>Apps</dt><dd>Native C apps, C apps through zrn-sdk, and Python and Qt through the older ztOS SDK</dd>
           <dt>Structure</dt><dd>A <a href="#structure">GSI and a device layer</a>, joined by ztOSIAL</dd>
           <dt>Written in</dt><dd>C, Python, shell</dd>
           <dt>Licence</dt><dd>GPL 3; ztOSIAL LGPL 2.1 or later</dd>
@@ -448,7 +450,7 @@
         <h3 id="install-new">Port it to another phone</h3>
         <p>ztOS is a generic system image (GSI) plus a device layer for each phone (see <a href="#structure">GSI and ztOSIAL</a>). For a phone postmarketOS already boots on mainline Linux, <a href="#ztconflo">ztConflo</a> builds an image from the GSI with a device layer made for it.</p>
         <ol class="steps">
-          <li><div><b>Build the GSI</b><span><code>installer/ztos build --target gsi</code> makes <code>build/ztos/gsi/ztos-gsi-0.2.0-aarch64.tar.zst</code>, with its <code>.sha256</code>.</span></div></li>
+          <li><div><b>Build the GSI</b><span><code>installer/ztos build --target gsi</code> makes <code>build/ztos/gsi/ztos-gsi-0.2.3-aarch64.tar.zst</code>, with its <code>.sha256</code>.</span></div></li>
           <li><div><b>Get ztConflo</b><span><code>git clone https://github.com/Zerone-Laboratories/ztconflo.git</code>, then in it <code>python -m ztconflo lookup &lt;codename&gt;</code> says whether your phone can be built. The codename is on the phone's postmarketOS wiki page.</span></div></li>
           <li><div><b>Try it first</b><span><code>python -m ztconflo build &lt;codename&gt; --gsi &lt;path to the GSI&gt; --dry-run</code> checks the phone's kernel against what ztOS needs and shows every command, without running them.</span></div></li>
           <li><div><b>Build and flash</b><span>The same without <code>--dry-run</code> writes <code>out/&lt;codename&gt;/</code>; <code>python -m ztconflo flash &lt;codename&gt;</code> shows the partitions and asks before writing.</span></div></li>
@@ -473,6 +475,27 @@
           </table>
         </div>
         <p>Still stuck? Ask in #porting on the ztOS Mobile Discord, or <a href="https://github.com/Zerone-Laboratories/ztOS/issues">open an issue</a> with the installer's last lines.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="desktop">
+    <div class="wrap">
+      <div><h2>ALPHA Desktop Release <span class="exp">ALPHA</span></h2><p class="sub">ztMETRO on an x86-64 PC or tablet running Arch Linux.</p></div>
+      <div class="body">
+        <p>The ztMETRO shell, with its Desktop Mode, as a session on an ordinary computer: apps tile beside Start, Meta opens Start, Alt+Tab is a cover flow, Meta+Up and Meta+Down move between desktops, and a mouse gets a pointer circle. It installs beside your other desktops and changes nothing else. It is an alpha, made on a Fujitsu ARROWS Tab: expect rough edges on other machines.</p>
+        <p>One line installs it. Open a terminal on an x86-64 Arch Linux computer and paste:</p>
+        <pre>curl -fsSL https://ztos.online/desktop/install.sh | sh</pre>
+        <p>Rather not upgrade anything? This one compiles the shell on your computer, against the libraries it already has, and installs it the same way. It takes a few minutes and installs only the compiler and headers that are missing:</p>
+        <pre>curl -fsSL https://ztos.online/desktop/build.sh | sh</pre>
+        <p>To bring the whole system up to date first (<code>pacman -Syu</code>), add <code>-s -- --upgrade</code> to either line: <code>curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --upgrade</code></p>
+        <ol class="steps">
+          <li><div><b>What it asks</b><span>Your password for <code>sudo</code>, and pacman's usual question before it installs the shell's packages (wlroots 0.20, Mesa, Pango, NetworkManager and the rest). It does not upgrade the system. If your package lists or libraries are too old for the release, it says so: then use <code>build.sh</code> or <code>--upgrade</code>.</span></div></li>
+          <li><div><b>What it installs</b><span>The shell, Settings, Files and Sound in <code>/usr/local</code>, a <i>ztMETRO</i> entry in your login screen's session menu, the Segoe UI fonts from this repository, and <code>~/.config/ztmetro/config</code> with Desktop Mode on (kept if you already have one).</span></div></li>
+          <li><div><b>Start it</b><span>Log out, choose <i>ztMETRO</i> on the login screen and log in. Without a login manager, log in on a text console and run <code>ztmetro-session</code>. Drag the lock screen up, then press Meta.</span></div></li>
+          <li><div><b>Remove it</b><span><code>curl -fsSL https://ztos.online/desktop/install.sh | sh -s -- --uninstall</code> removes every file it put in. Your settings and the pacman packages stay.</span></div></li>
+        </ol>
+        <p>The shell is Wayland only (no X11 apps yet); Firefox, foot, GTK 4 and Qt 6 apps run in it. The shell's log is <code>~/.local/state/ztmetro.log</code>. The programs, their checksum and the source are on <a href="https://github.com/Zerone-Laboratories/ztOS/releases/tag/ztmetro-desktop-alpha-1">the release page</a>; the installer is <a href="https://github.com/Zerone-Laboratories/ztOS/blob/main/ztmetro/desktop/alpha/install.sh">ztmetro/desktop/alpha/install.sh</a>.</p>
       </div>
     </div>
   </section>
@@ -542,16 +565,18 @@
 
   <section class="section" id="sdk">
     <div class="wrap">
-      <div><h2>The SDK</h2><p class="sub">Make apps in C, C++, Rust or Python.</p></div>
+      <div><h2>The SDK</h2><p class="sub">Make apps in C, with Windows Phone 8.1's own controls.</p></div>
       <div class="body">
-        <p>The new SDK is <b>zrn-sdk</b>: one small GPU toolkit, libzrnui, under all four languages, in Metro or DotMatrix, whichever the system is set to. Apps ship as one signed <code>.zexec</code> file, and the store builds them from your source. It runs on a computer today and has not yet run on a phone.</p>
-<pre>zrn new "Notes" --lang c  <span class="c"># or cpp, rust, python</span>
-cd notes &amp;&amp; zrn build
-zrn render out.png        <span class="c"># see it with no phone, no display</span></pre>
-        <p><a class="btn" href="https://sdk.ztos.online">Open the SDK wiki</a></p>
-        <p>The wiki at <a href="https://sdk.ztos.online">sdk.ztos.online</a> covers every way to make an app, every UI element with real renders and code in each language, every animation running live with its real numbers (swivel, turnstile, fade, tilt), publishing to the store, and what is still missing.</p>
+        <p>The SDK is <b>zrn-sdk v2</b>, written in C23 and built with CMake. It has two libraries. <b>zrnui</b> is the UI core: the Windows Phone 8.1 controls (pages, Pivot, Hub, buttons, toggles, sliders, lists, pickers, app bars, flyouts, dialogs), layout, theme and text, drawn by OpenGL ES 2 or in software. <b>zrnapp</b> puts that in an ordinary Wayland window: the event loop, touch and keyboard, the shell's scale. <b>zrnkit</b> installs both. Version 1 (libzrnui, the Python and Rust bindings, the templates) is gone.</p>
+<pre>cd examples/demoapp
+cmake --preset host-debug && cmake --build --preset host-debug
+./build/host-debug/demoapp                     <span class="c"># a tour of the controls, on the computer</span>
+tools/zrn run &lt;phone ip&gt; examples/helloworld   <span class="c"># build for aarch64, upload, run on the phone</span></pre>
+        <p>The libraries are LGPL-2.1-or-later, so apps under any licence can link them. The examples are MIT.</p>
+        <p><b>New in the SDK</b>: apps follow the shell's theme and accent live, continuum and slide-up page transitions, frosted diffusion backgrounds, colour emoji and swipe gestures. The store builds and signs v2 apps itself; how to publish one is on the wiki.</p>
+        <p><a class="btn" href="https://sdk.ztos.online">Open the SDK wiki</a> <a class="btn" href="https://github.com/Zerone-Laboratories/zrn-sdk">Open zrn-sdk</a></p>
         <h3>The older Python SDK</h3>
-        <p>The ztOS SDK builds an app into a single file: a small C launcher with the app's Python code, pages, pictures and the <code>ztos</code> runtime zipped behind it. Pages, lists, pivots, entries, toggles, round buttons, app bars and dialogs all come from the runtime, with the toolkit's own numbers for every motion.</p>
+        <p>Welcome and Updates are still built with the ztOS SDK, which builds an app into a single file: a small C launcher with the app's Python code, pages, pictures and the <code>ztos</code> runtime zipped behind it.</p>
 <pre>ztos-sdk new "Notes"     <span class="c"># a new app, from the template</span>
 ztos-sdk run             <span class="c"># try it on the computer</span>
 ztos-sdk deploy          <span class="c"># build, install on the phone, open it</span>
@@ -680,7 +705,7 @@ ztos-sdk logs -f         <span class="c"># what it prints, on the phone</span></
       <div class="body">
         <div class="alert" role="note">
           <b>Beta</b>
-          ztOS 0.2.1 beta 1.1 runs daily on one Galaxy S9, as the GSI and the S9's device layer. The installer's phone path is implemented but not yet validated end to end on a fresh install, and no ztConflo image has booted on another phone yet.
+          ztOS 0.2.3 beta 1.3 runs daily on one Galaxy S9, as the GSI and the S9's device layer. The installer's phone path is implemented but not yet validated end to end on a fresh install, and no ztConflo image has booted on another phone yet.
         </div>
         <ul class="prose" style="margin-top:1.25rem">
           <li>The first phone besides the S9 booting a ztConflo build from the GSI.</li>

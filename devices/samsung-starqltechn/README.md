@@ -27,6 +27,7 @@ notes say what. **Untested**: written, not yet tried with real use.
 | 3D | GPU | Works | Adreno 630 through freedreno |
 | Power | Battery and charger | Works | MAX17042 gauge, MAX77705 charger |
 | Power | Clock across reboots | Works | The PMIC's RTC with a saved offset ([`ztos-starq-rtc`](overlay/usr/local/sbin/ztos-starq-rtc)); the AP may not set it |
+| Power | Sleep | Broken | Nothing asks for it: with the screen off the cores idle, the phone never suspends. Tried by hand (s2idle, on USB): brcmfmac times out entering D3 and stops it; without brcmfmac the phone goes to sleep and resets |
 | Network | Wi-Fi | Works | BCM4361 B2 on PCIe (brcmfmac), the phone's own MAC address |
 | Network | Bluetooth | Works | BCM4361 on UART6 at 3 Mbaud, the phone's own address; scanning, pairing and headphone audio tried |
 | Network | Mobile data (4G) | Works | ModemManager over QRTR (1.24.2 with a use-after-free fixed: it crashed on data reconnects), NetworkManager; the access point from the SIM's operator |

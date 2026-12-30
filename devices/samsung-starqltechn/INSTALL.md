@@ -40,7 +40,7 @@ On **Linux**, install Docker and `adb` (Arch: `sudo pacman -S docker android-too
 ### 2. Get the port
 
 ```sh
-git clone -c core.autocrlf=false --branch starqltechn-port https://github.com/Davitekk/ztOS.git
+git clone -c core.autocrlf=false https://github.com/Zerone-Laboratories/ztOS.git
 cd ztOS
 ```
 

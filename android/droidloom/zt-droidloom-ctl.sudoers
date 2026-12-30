@@ -1,0 +1,3 @@
+# Install to /etc/sudoers.d/zt-droidloom-ctl (mode 0440, owner root:root).
+# Replace `zerone` if your ztOS desktop user differs.
+zerone ALL=(root) NOPASSWD: /usr/local/bin/zt-droidloom-ctl
