@@ -8,13 +8,22 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dir=${1:?directory}
 mkdir -p "$dir"
+
+# matches FILE SUM: SUM as in sources.txt
+matches() {
+	case $2 in
+	tar:*) { gzip -dc "$1" 2> /dev/null || bzip2 -dc "$1"; } | sha512sum | grep -q "^${2#tar:} " ;;
+	*) echo "$2  $1" | sha512sum -c --status ;;
+	esac
+}
+
 grep -v '^#' "$here/sources.txt" | while read -r name url sum; do
 	[ -n "$name" ] || continue
-	if [ -f "$dir/$name" ] && echo "$sum  $dir/$name" | sha512sum -c --status; then
+	if [ -f "$dir/$name" ] && matches "$dir/$name" "$sum"; then
 		continue
 	fi
 	curl -sSL --fail -o "$dir/$name.part" "$url"
-	echo "$sum  $dir/$name.part" | sha512sum -c --quiet ||
+	matches "$dir/$name.part" "$sum" ||
 		{ rm -f "$dir/$name.part"; echo "fetch: $name does not match its sha512" >&2; exit 1; }
 	mv "$dir/$name.part" "$dir/$name"
 	echo "fetch: $name"

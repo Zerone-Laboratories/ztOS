@@ -1,7 +1,8 @@
 # The Qualcomm userspace this phone's modem, DSPs and call audio need, none of
 # it packaged by Arch Linux ARM. Versions and checksums are Alpine's
 # (community/<name>/APKBUILD, as postmarketOS installs them on this phone).
-# name  url  sha512
+# name  url  sha512 of the file, or tar:<sha512 of what it unpacks to>, for a
+# server that changes the compression (GitLab has sent bzip2 as .tar.gz)
 qrtr-v1.2.tar.gz https://github.com/linux-msm/qrtr/archive/v1.2/qrtr-v1.2.tar.gz aec1dfc598a70f0128d81a56faab74a2a7676dc0c4ff2e858f76aaf815afb5b785af0cf18427212f92aec3c61297af3f94a64671ec5e161c4a340d2edcfaabdd
 rmtfs-v1.3.tar.gz https://github.com/linux-msm/rmtfs/archive/v1.3/rmtfs-v1.3.tar.gz 0cd4dfe00e9a679563a631d8f28f7336c79b016e0c15f1bf20529243944b86b31a01a82a0ddb244d13aafbf04fc31ea9d82d8055d49d843cfba0739f7a802e95
 tqftpserv-v1.3.tar.gz https://github.com/linux-msm/tqftpserv/archive/v1.3/tqftpserv-v1.3.tar.gz 1e43ef53633baf8b06132dc84bf8274ab9cf96c7d5c4c99b31d908f03ed6e90fc1a67ade76220ef2ed87eac8be50f5ac2de554ec3a604f026054ba6609364a74
@@ -10,4 +11,4 @@ msm-modem-13.tar.gz https://gitlab.postmarketos.org/postmarketOS/msm-modem/-/arc
 q6voiced-0.3.1.tar.gz https://gitlab.postmarketos.org/postmarketOS/q6voiced/-/archive/0.3.1/q6voiced-0.3.1.tar.gz ab41adb9724747054b660794df7bcb73afb55f5ce086a5b3f9b1c8107048a7febb54a6e3415a47f01d2b715f9012a9508ca17a9f84b72061503d214b01b1bbb0
 81voltd-v1.2.0.tar.gz https://gitlab.postmarketos.org/modem/81voltd/-/archive/v1.2.0/81voltd-v1.2.0.tar.gz 23927aae6a0e4585a7f31589fe033a0fbe2dc65f820206d3e9427ee5d5b0cc7e8dea7d1240c50a1f3b6fe8b78da58a28dace779293c31cea613e5cf1499377fe
 # ModemManager, the version Arch packages, rebuilt with patch-modemmanager.py
-ModemManager-1.24.2.tar.gz https://gitlab.freedesktop.org/mobile-broadband/ModemManager/-/archive/1.24.2/ModemManager-1.24.2.tar.gz 341a795e6aa4f76f606a57921511233eb68510bea0bc6967449e2d2bb5949106c7d17ae964683797734c1cd688ac15ad076e08cc1d54aee22a16d23a9ca61510
+ModemManager-1.24.2.tar.gz https://gitlab.freedesktop.org/mobile-broadband/ModemManager/-/archive/1.24.2/ModemManager-1.24.2.tar.gz tar:7ac0d62615098f80ce2fc2b52039d78aa4ed467f202544428b3ec4d0c9464741fb1a35870306939486ad971490a1707babe3c9d5c3da22801ad7f4d363270e32

@@ -24,7 +24,7 @@ rm -rf "$B"
 mkdir -p "$B"
 cd "$B"
 for t in "$S"/*.tar.gz; do
-	tar -xzf "$t"
+	tar -xf "$t"
 done
 
 mesonb() {      # <dir> [options...]: configure, build and install with meson
