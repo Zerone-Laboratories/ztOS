@@ -4,13 +4,14 @@
     ztos install                 the guided installer (asks where, and who you are)
     ztos install --target qemu   ztOS in the QEMU emulator, to try it on this computer
     ztos install --target starlte   ztOS on a Galaxy S9
+    ztos install --target starqltechn   ztOS on a Galaxy S9 (Snapdragon: SCV38, SM-G9600)
     ztos emulator                start the emulator with the ztOS installed there
     ztos build --target T        only build the system (for qemu: the disk too)
     ztos build --target gsi      the generic system image alone, for ztConflo (--gsi)
     ztos build --target gsi --arch x86_64   the same for PCs
     ztos install --target fujitsu-tablet    ztOS next to the system on a Fujitsu ARROWS Tab
                                  (x86_64; its own btrfs subvolume and boot entry)
-    ztos guide                   how installing on the phone goes, step by step
+    ztos guide [--target T]      how installing on the phone goes, step by step
     ztos doctor                  is this computer ready to build ztOS?
 """
 from __future__ import annotations
@@ -66,6 +67,9 @@ def valid_timezone(name: str):
     return None if Path("/usr/share/zoneinfo", name).is_file() else "not a time zone (like Asia/Colombo, or UTC)"
 
 
+CHOICE = lambda a: None if a in ("1", "2", "3") else "1, 2 or 3"
+
+
 def wizard(args) -> b.Settings:
     print(BANNER)
     print("This installs ztOS: ztMETRO's phone shell on Arch Linux ARM, with its apps and the SDK.\n")
@@ -77,9 +81,10 @@ def wizard(args) -> b.Settings:
         print("Where should ztOS go?")
         print("  1. the emulator (QEMU) on this computer: try it, nothing else is touched")
         print("  2. a Samsung Galaxy S9 (starlte): replaces Android, erases the phone's data")
-        target = {"1": "qemu", "2": "starlte"}[prompt("1 or 2", "1", lambda a: None if a in ("1", "2") else "1 or 2")]
-    if target == "starlte":
-        print(t.PHONE_GUIDE)
+        print("  3. a Samsung Galaxy S9, Snapdragon (SCV38, SM-G9600: starqltechn): replaces Android, erases the phone's data")
+        target = {"1": "qemu", "2": "starlte", "3": "starqltechn"}[prompt("1, 2 or 3", "1", CHOICE)]
+    if target in b.PHONES:
+        print(t.guide(target))
         if not ask("Go on?", default=False):
             sys.exit(0)
     s = b.Settings(target=target)
@@ -101,8 +106,7 @@ def wizard(args) -> b.Settings:
                                          lambda a: None if re.fullmatch(r"[a-zA-Z0-9-]{1,63}", a) else "letters, digits and -")
     s.timezone = args.timezone or prompt("  time zone", "UTC", valid_timezone)
     s.fresh = args.fresh
-    where = {"qemu": "the emulator", "starlte": "the Galaxy S9"}.get(target, f"the {target}")
-    print(f"\nztOS for {where}, user {s.user}, "
+    print(f"\nztOS for {t.NAMES.get(target, f'the {target}')}, user {s.user}, "
           f"named {s.hostname}, time zone {s.timezone}.")
     if s.machine == "aarch64":
         print("Building it downloads about 2 GB and takes a while (30-60 minutes: ARM programs run emulated because this computer is x86).")
@@ -137,13 +141,16 @@ def cmd_install(args):
             print("\nWhere should ztOS go?")
             print("  1. the emulator (QEMU) on this computer: try it, nothing else is touched")
             print("  2. a Samsung Galaxy S9 (starlte): replaces Android, erases the phone's data")
-            target = {"1": "qemu", "2": "starlte"}[prompt("1 or 2", "1", lambda a: None if a in ("1", "2") else "1 or 2")]
-        if target == "starlte":
-            print(t.PHONE_GUIDE)
+            print("  3. a Samsung Galaxy S9, Snapdragon (SCV38, SM-G9600: starqltechn): replaces Android, erases the phone's data")
+            target = {"1": "qemu", "2": "starlte", "3": "starqltechn"}[prompt("1, 2 or 3", "1", CHOICE)]
+        if target in b.PHONES:
+            print(t.guide(target))
             if not ask("Go on?", default=False):
                 sys.exit(0)
         from . import download
         try:
+            if target == "starqltechn":
+                raise b.Fail("there are no prebuilt images for the Galaxy S9 (Snapdragon) yet")
             image, boot = download.get_prebuilt(target)
         except b.Fail as e:
             print(f"\nztos: {e}")
@@ -162,7 +169,7 @@ def cmd_install(args):
                 else:
                     print("Start it later with: installer/ztos emulator")
             else:
-                t.install_phone(image, ask)
+                t.install(target, image, ask)
             return
 
     s = wizard(args)
@@ -182,7 +189,7 @@ def cmd_install(args):
     elif s.target in b.ARCHES:
         t.install_pc(s, image)
     else:
-        t.install_phone(image, ask)
+        t.install(s.target, image, ask)
 
 
 def cmd_build(args):
@@ -202,7 +209,7 @@ def cmd_screenshots(args):
 
 
 def cmd_guide(args):
-    print(t.PHONE_GUIDE)
+    print(t.guide(args.target))
 
 
 def cmd_doctor(args):
@@ -223,7 +230,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command")
 
     def with_settings(p):
-        p.add_argument("--target", choices=["qemu", "starlte", "fujitsu-tablet", "gsi"])
+        p.add_argument("--target", choices=["qemu", "starlte", "starqltechn", "fujitsu-tablet", "gsi"])
         p.add_argument("--arch", choices=["aarch64", "x86_64"], help="the GSI's architecture (a device has its own)")
         p.add_argument("--user")
         p.add_argument("--password", help="(else asked; never stored)")
@@ -249,7 +256,9 @@ def main(argv=None):
     p.add_argument("--out", default=str(b.ROOT / "docs" / "screenshots"))
     p.add_argument("--keep", action="store_true", help="leave the emulator running afterwards")
     p.set_defaults(func=cmd_screenshots)
-    sub.add_parser("guide", help="installing on the phone, step by step").set_defaults(func=cmd_guide)
+    p = sub.add_parser("guide", help="installing on the phone, step by step")
+    p.add_argument("--target", choices=["starlte", "starqltechn"], default="starlte")
+    p.set_defaults(func=cmd_guide)
     sub.add_parser("doctor", help="is this computer ready?").set_defaults(func=cmd_doctor)
 
     args = parser.parse_args(argv)

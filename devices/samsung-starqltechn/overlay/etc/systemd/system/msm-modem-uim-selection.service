@@ -1,0 +1,18 @@
+# msm-modem (postmarketOS): picks the SIM card's application once the modem
+# is up, before ModemManager takes it.
+[Unit]
+Description=Modem SIM application selection
+After=rmtfs.service
+Requires=rmtfs.service
+Before=ModemManager.service
+
+[Service]
+Type=notify
+ExecStart=/usr/lib/msm-modem-uim-selection
+NotifyAccess=all
+TimeoutStartSec=120
+# done once the SIM application is picked: shown as done, not stopped
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

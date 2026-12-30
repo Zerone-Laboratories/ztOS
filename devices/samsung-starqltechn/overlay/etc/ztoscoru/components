@@ -1,0 +1,20 @@
+# ztOSCOR-U on the Galaxy S9 (Snapdragon): the hardware support
+# this phone brings itself, in place of the Exynos S9's list (its modules,
+# Cirrus audio, Samsung sensor hub and modem daemons are not on this phone:
+# mainline drivers and the Qualcomm services below do that here).
+# kind|id|argument|title, in the order they are started.
+unit|ztos-starq-firmware.service||Firmware
+unit|rmtfs.service||Modem: remote file system
+unit|tqftpserv.service||Modem: file server
+unit|ModemManager.service||Modem
+unit|msm-modem-uim-selection.service||Modem: SIM slot
+unit|ztos-starq-voice-domain.service||Modem: calls over 2G/3G
+unit|ztoscorenetworking.service||ztOSCoreNetworking: calls, messages, data
+unit|q6voiced.service||Call audio
+unit|hexagonrpcd-sdsp.service||Sensors: sensor DSP
+unit|iio-sensor-proxy.service||Sensors
+unit|bluetooth.service||Bluetooth
+unit|ztos-starq-bluetooth.service||Bluetooth controller and address
+unit|ztos-starq-rtc.service||Clock from the RTC
+unit|zrnperfd.service||Performance
+session|ztapps||App list

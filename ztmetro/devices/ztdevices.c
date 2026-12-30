@@ -56,16 +56,19 @@ static struct item items[MAX_ITEMS];
 static int n_items, shown = -1;	/* shown: the item on the detail page */
 static bool loaded;
 
-/* The units that are ztOS beyond ztOSCOR-U's own list. */
-static const struct { enum kind kind; const char *id, *title; } extras[] = {
+/* The units that are ztOS beyond ztOSCOR-U's own list. `only`: a
+ * phone's own (its manifest's codename), looked for on that phone alone;
+ * another phone names its own in its components file. */
+#define STARLTE "samsung-starlte"
+static const struct { enum kind kind; const char *id, *title, *only; } extras[] = {
 	{ K_SYSTEM, "ztoscoru.service", "ztOSCOR-U" },
-	{ K_SYSTEM, "zrn-bluetooth.service", "Bluetooth controller" },
-	{ K_SYSTEM, "zrn-bluetooth-addr.service", "Bluetooth address" },
+	{ K_SYSTEM, "zrn-bluetooth.service", "Bluetooth controller", STARLTE },
+	{ K_SYSTEM, "zrn-bluetooth-addr.service", "Bluetooth address", STARLTE },
 	{ K_SYSTEM, "bluetooth.service", "Bluetooth (BlueZ)" },
 	{ K_SYSTEM, "NetworkManager.service", "Networking" },
-	{ K_SYSTEM, "zrn-charge.service", "Charging" },
-	{ K_SYSTEM, "zrn-cpuidle.service", "Processor idle states" },
-	{ K_SYSTEM, "ztos-panel-selfmask.service", "Display self mask" },
+	{ K_SYSTEM, "zrn-charge.service", "Charging", STARLTE },
+	{ K_SYSTEM, "zrn-cpuidle.service", "Processor idle states", STARLTE },
+	{ K_SYSTEM, "ztos-panel-selfmask.service", "Display self mask", STARLTE },
 	{ K_SYSTEM, "ztos-pstore-keep.service", "Crash log keeper" },
 	{ K_SYSTEM, "zboot-usb-gadget.service", "USB networking" },
 	{ K_SYSTEM, "ztos-update-check.timer", "Update check" },
@@ -97,6 +100,30 @@ static struct item *add(enum kind kind, const char *id, const char *title) {
 	return it;
 }
 
+/* The phone's codename, from its ztOSIAL manifest's [device] table; the
+ * Galaxy S9's (starlte) when there is none, as this app was written there. */
+static const char *codename(void) {
+	static char name[48];
+	if (name[0]) return name;
+	snprintf(name, sizeof(name), STARLTE);
+	FILE *f = fopen("/vendor/ztos/manifest.toml", "r");
+	char line[256];
+	bool in_device = false;
+	while (f && fgets(line, sizeof(line), f)) {
+		char *s = line, *q1, *q2;
+		while (*s == ' ' || *s == '\t') s++;
+		if (*s == '[') {
+			in_device = strncmp(s, "[device]", 8) == 0;
+		} else if (in_device && strncmp(s, "codename", 8) == 0 && (q1 = strchr(s, '"')) &&
+				(q2 = strchr(q1 + 1, '"'))) {
+			snprintf(name, sizeof(name), "%.*s", (int)(q2 - q1 - 1), q1 + 1);
+			break;
+		}
+	}
+	if (f) fclose(f);
+	return name;
+}
+
 static void load_list(void) {
 	FILE *f = fopen(COMPONENTS, "r");
 	if (!f) {		/* a phone not yet moved to ztOSCOR-U */
@@ -126,8 +153,11 @@ static void load_list(void) {
 	if (f) {
 		fclose(f);
 	}
+	const char *phone = codename();
 	for (size_t i = 0; i < sizeof(extras) / sizeof(extras[0]); i++) {
-		add(extras[i].kind, extras[i].id, extras[i].title);
+		if (!extras[i].only || strcmp(extras[i].only, phone) == 0) {
+			add(extras[i].kind, extras[i].id, extras[i].title);
+		}
 	}
 }
 
@@ -622,7 +652,9 @@ static bool exists(const char *path) {
 	return access(path, F_OK) == 0;
 }
 
-/* unit: the service or module behind it, whose page a tap opens.
+/* paths: any one of them there means it is (the Galaxy S9's, then the
+ * Snapdragon S9's, starqltechn). unit: the service or module behind it, whose
+ * page a tap opens.
  * radio: 1 Wi-Fi, 2 Bluetooth, switched on and off from the row. */
 static const struct device {
 	const char *what, *paths[4], *missing, *unit;
@@ -630,17 +662,17 @@ static const struct device {
 } devices[] = {
 	{ "Display", { "/sys/class/drm/card0-DSI-1", "/sys/class/drm/card1-DSI-1", "/sys/class/graphics/fb0" }, "no panel driver" },
 	{ "Display brightness", { "/sys/class/backlight/s9p-panel/brightness" }, "no backlight device: dimmed in software" },
-	{ "Graphics (Mali-G72)", { "/sys/class/devfreq/17500000.gpu", "/sys/bus/platform/drivers/panfrost" }, "no GPU driver" },
+	{ "Graphics", { "/sys/class/devfreq/17500000.gpu", "/sys/bus/platform/drivers/panfrost", "/sys/class/devfreq/5000000.gpu" }, "no GPU driver" },
 	{ "Touch screen", { "/sys/bus/i2c/drivers/s6sy761" }, "no touch driver" },
 	{ "Wi-Fi", { "/sys/class/net/wlp1s0", "/sys/class/net/wlan0" }, "no Wi-Fi interface", "NetworkManager.service", 1 },
 	{ "Bluetooth", { "/sys/class/bluetooth/hci0" }, "no controller", "zrn-bluetooth.service", 2 },
-	{ "Mobile network", { "/dev/umts_ipc0", "/sys/module/zrn_modem" }, "no modem driver", "ztoscorenetworking-modem.service" },
+	{ "Mobile network", { "/dev/umts_ipc0", "/sys/module/zrn_modem", "/sys/bus/platform/drivers/qcom-q6v5-mss/4080000.remoteproc" }, "no modem driver", "ztoscorenetworking-modem.service" },
 	{ "Battery", { "/sys/class/power_supply/max170xx_battery" }, "no fuel gauge" },
 	{ "Charger", { "/sys/class/power_supply/max77705-charger" }, "no charger driver", "zrn-charge.service" },
 	{ "Sound", { "/proc/asound/ZrnAbox", "/proc/asound/card0" }, "no sound card", "ztoscirrusaudio.service" },
-	{ "Sensors", { "/sys/module/zrn_bbd", "/run/ztoscsf-sensors/light" }, "no sensor hub", "ztoscsf-sensord.service" },
-	{ "Vibration", { "/sys/module/zrn_haptic" }, "no haptics driver", "zrn_haptic" },
-	{ "Notification light", { "/sys/module/zrn_led" }, "no LED driver", "zrn_led" },
+	{ "Sensors", { "/sys/module/zrn_bbd", "/run/ztoscsf-sensors/light", "/dev/fastrpc-sdsp" }, "no sensor hub", "ztoscsf-sensord.service" },
+	{ "Vibration", { "/sys/module/zrn_haptic", "/sys/bus/platform/drivers/max77693-haptic" }, "no haptics driver", "zrn_haptic" },
+	{ "Notification light", { "/sys/module/zrn_led", "/sys/class/leds/rgb:status" }, "no LED driver", "zrn_led" },
 	{ "Flashlight", { "/sys/class/leds/white:torch" }, "no flash driver" },
 	{ "Camera", { "/dev/video0" }, "not supported yet" },
 	{ "Fingerprint", { NULL }, "not supported: held by the secure world" },

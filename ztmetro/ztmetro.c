@@ -9053,12 +9053,18 @@ static int net_tick(void *data) {
 	}
 	/* the interface in use: Wi-Fi if it is up, else the mobile one */
 	char path[320], name[64] = "rmnet0";
-	if (wifi_bars(server) >= 0) {
+	bool wifi = wifi_bars(server) >= 0;
+	if (wifi || access("/sys/class/net/rmnet0", F_OK) != 0) {
+		/* Wi-Fi: a wireless interface (not waydroid0); mobile without
+		 * rmnet0 (the Exynos modem's): ModemManager's link, qmapmux* or wwan* */
 		DIR *dir = opendir("/sys/class/net");
 		struct dirent *entry;
 		while (dir && (entry = readdir(dir))) {
-			if (entry->d_name[0] == 'w') {
+			snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", entry->d_name);
+			if (wifi ? access(path, F_OK) == 0 :
+					strncmp(entry->d_name, "qmapmux", 7) == 0 || strncmp(entry->d_name, "wwan", 4) == 0) {
 				snprintf(name, sizeof(name), "%s", entry->d_name);
+				break;
 			}
 		}
 		if (dir) {
@@ -15307,8 +15313,16 @@ static void perf_tell(const char *command) {
  * drawing never waits on PipeWire. */
 #define OUTPUTS_SH \
 	"d=$(pactl get-default-sink 2>/dev/null); f=$XDG_RUNTIME_DIR/ztos-outputs; " \
-	"pactl list sinks 2>/dev/null | awk -v d=\"$d\" '/^\\tName:/ { n = $2 } " \
-	"/^\\tDescription:/ { sub(/^\\tDescription: /, \"\"); print (n == d ? \"*\" : \"-\") \"|\" n \"|\" $0 }' " \
+	"pactl list sinks 2>/dev/null | awk -v d=\"$d\" " \
+	/* a smart filter (a device's effects, as the speakers' limiter) is no output \
+	 * of its own: left out, its device the current one when it is the default */ \
+	"'function keep() { if (n != \"\") { k++; N[k] = n; D[k] = desc; S[k] = smart; T[k] = tgt } } " \
+	"/^Sink #/ { keep(); n = \"\"; smart = 0; tgt = \"\" } " \
+	"/^\\tName:/ { n = $2 } " \
+	"/^\\tDescription:/ { desc = $0; sub(/^\\tDescription: /, \"\", desc) } " \
+	"/^\\t\\tfilter\\.smart = \"true\"/ { smart = 1 } " \
+	"/^\\t\\tfilter\\.smart\\.target = / { tgt = $0; sub(/.*node\\.name = \\\\\"/, \"\", tgt); sub(/\\\\\".*/, \"\", tgt) } " \
+	"END { keep(); cur = d; for (i = 1; i <= k; i++) if (S[i] && N[i] == d) cur = T[i]; for (i = 1; i <= k; i++) if (!S[i]) print (N[i] == cur ? \"*\" : \"-\") \"|\" N[i] \"|\" D[i] }' " \
 	"> \"$f.new\" && mv \"$f.new\" \"$f\""
 static void outputs_refresh(void) {
 	run_detached("sh", "-c", OUTPUTS_SH, NULL);
