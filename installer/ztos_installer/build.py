@@ -237,11 +237,6 @@ if [ "$TARGET" = starlte ] || [ "$TARGET" = starqltechn ]; then
 	# the kernel is ztOS's own boot image there, never a package
 	sed -i 's/^#\?IgnorePkg *=.*/IgnorePkg   = linux-aarch64 linux-aarch64-headers/' "$R/etc/pacman.conf"
 fi
-if [ "$TARGET" = starqltechn ]; then
-	# its ModemManager daemon is rebuilt with a fix (userspace/build.sh) and
-	# loads the package's plugins: both of the same version
-	sed -i 's/^IgnorePkg *=.*/& modemmanager libmm-glib/' "$R/etc/pacman.conf"
-fi
 
 step "setting up package signing keys"
 KEYRING=archlinuxarm; [ "$ARCH" = aarch64 ] || KEYRING=archlinux
@@ -252,6 +247,12 @@ ch $P -Syu
 
 step "installing ztOS's packages (this is the long part)"
 ch $P -S --needed $PACKAGES
+if [ "$TARGET" = starqltechn ]; then
+	# its ModemManager daemon is rebuilt with a fix (userspace/build.sh) and
+	# loads the package's plugins: both of the same version, so it is held
+	# from here on (only now: pacman would not install an ignored package)
+	sed -i 's/^IgnorePkg *=.*/& modemmanager libmm-glib/' "$R/etc/pacman.conf"
+fi
 
 # Ship the tested ARM64 runtime: OS installs do not compile ART or ATL.
 ATL_PACKAGES="$SRC/prebuilts/ztOSAndroidRuntimeV1/packages"
