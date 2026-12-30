@@ -236,6 +236,7 @@
     "Board revision tested: SM-J810G SWA INS Rev03 (qcom,msm-id <338 0>, qcom,board-id <8 3>).",
     "No hardware RGB notification LED (front selfie flash only).",
     "libcamera 0.7.2 pipewire-libcamera hits pipeline_handler.cpp:398 assert on s5k3p8sp stop(); ztcamera-libcamera.patch uses gst-launch-1.0 libcamerasrc directly to avoid crashing WirePlumber.",
-    "pacman -Syu will overwrite patched ipa_soft_simple.so and /usr/local/bin/ztcamera until packaged or held."
+    "pacman -Syu will overwrite patched ipa_soft_simple.so and /usr/local/bin/ztcamera until packaged or held.",
+    "Mesa 26.3.3 on Adreno 506 hangs in freedreno_gmem.c layout_gmem() on MSAA4+D24S8 glBlitFramebuffer; layer.sh scopes FD_MESA_DEBUG=sysmem to superscan and angelfish so browsers work while keeping GMEM enabled elsewhere."
   ]
 }
