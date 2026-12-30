@@ -32,6 +32,18 @@ pango
 librsvg
 pixman
 gdk-pixbuf2
+# djxl: Settings turns GNOME's .jxl backgrounds into PNG (librsvg does .svg)
+libjxl
+# the Secret Service (org.freedesktop.secrets) for apps that keep secrets
+# (ZapFast, browsers, mail): opened with the lock passcode by zrn-keyring
+gnome-keyring
+gcr
+gcr-4
+libsecret
+# other apps' "open" and "save as": the portal asks Files (ztfiles --portal),
+# and GTK's portal for the rest (portals.conf)
+xdg-desktop-portal
+xdg-desktop-portal-gtk
 playerctl
 noto-fonts
 noto-fonts-emoji
@@ -50,6 +62,11 @@ gst-plugin-pipewire
 base-devel
 wayland-protocols
 git
+
+# zrn-sdk: libzrnui, zrn-exec, and what its apps link (every one named, none assumed)
+wayland freetype2 harfbuzz fontconfig libpng libglvnd
+python-cryptography
+libsodium openssl sqlite zlib curl systemd-libs
 
 # the SDK: apps in Python and Qt
 python

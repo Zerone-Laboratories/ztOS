@@ -1,0 +1,108 @@
+#!/bin/sh
+# zt-droidloom-ctl — Hard ON/OFF/restart control for Droidloom on ztOS.
+# Installed at /usr/local/bin/zt-droidloom-ctl (root-owned, mode 0755).
+# Optional env overrides: ZTOS_USER, ZTOS_UID, DROIDLOOM_STATE_FILE.
+set -u
+
+STATE_FILE="${DROIDLOOM_STATE_FILE:-/var/lib/ztos/droidloom.state}"
+if [ -n "${ZTOS_USER:-}" ]; then
+  USER_NAME="$ZTOS_USER"
+elif [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+  USER_NAME="$SUDO_USER"
+else
+  USER_NAME="zerone"
+fi
+USER_UID="${ZTOS_UID:-$(id -u "$USER_NAME" 2>/dev/null || printf '1000')}"
+USER_ENV="XDG_RUNTIME_DIR=/run/user/${USER_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${USER_UID}/bus"
+USER_UNITS="droidloom.service droidloom-audio.socket droidloom-gpu.socket droidloom-devices.socket"
+SYS_UNITS="droidloomd.service"
+CTL_SOCK="/run/user/${USER_UID}/ztmetro.ctl"
+
+notify_ztmetro() {
+  if [ -p "$CTL_SOCK" ] || [ -S "$CTL_SOCK" ]; then
+    printf "droidloom refresh\n" > "$CTL_SOCK" 2>/dev/null || true
+  fi
+}
+
+user_systemctl() {
+  if [ "$(id -u)" -eq 0 ]; then
+    su -s /bin/sh "$USER_NAME" -c "$USER_ENV systemctl --user $*"
+  else
+    env $USER_ENV systemctl --user "$@"
+  fi
+}
+
+get_state() {
+  if [ -r "$STATE_FILE" ]; then
+    tr -d "[:space:]" < "$STATE_FILE"
+  else
+    printf "on"
+  fi
+}
+
+set_state() {
+  mkdir -p "$(dirname "$STATE_FILE")"
+  printf "%s\n" "$1" > "${STATE_FILE}.tmp"
+  chmod 644 "${STATE_FILE}.tmp"
+  mv -f "${STATE_FILE}.tmp" "$STATE_FILE"
+}
+
+stop_cell() {
+  if [ "$(id -u)" -eq 0 ]; then
+    su -s /bin/sh "$USER_NAME" -c "$USER_ENV /usr/bin/droidloomctl stop --cell" 2>/dev/null || true
+  else
+    env $USER_ENV /usr/bin/droidloomctl stop --cell 2>/dev/null || true
+  fi
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+  status)
+    get_state
+    echo
+    ;;
+  on)
+    set_state "on"
+    notify_ztmetro
+    systemctl unmask $SYS_UNITS 2>/dev/null || true
+    user_systemctl unmask $USER_UNITS 2>/dev/null || true
+    user_systemctl enable --now droidloom.service 2>/dev/null || true
+    notify_ztmetro
+    ;;
+  off)
+    set_state "off"
+    notify_ztmetro
+    stop_cell
+    user_systemctl stop $USER_UNITS 2>/dev/null || true
+    user_systemctl disable droidloom.service 2>/dev/null || true
+    user_systemctl mask $USER_UNITS 2>/dev/null || true
+    systemctl stop $SYS_UNITS 2>/dev/null || true
+    systemctl disable $SYS_UNITS 2>/dev/null || true
+    systemctl mask $SYS_UNITS 2>/dev/null || true
+    pkill -x droidloom-wayland 2>/dev/null || true
+    pkill -x droidloom-wayla 2>/dev/null || true
+    pkill -x droidloomd 2>/dev/null || true
+    notify_ztmetro
+    ;;
+  restart)
+    cur="$(get_state)"
+    if [ "$cur" = "off" ]; then
+      exit 0
+    fi
+    stop_cell
+    user_systemctl restart droidloom.service 2>/dev/null || true
+    notify_ztmetro
+    ;;
+  toggle)
+    cur="$(get_state)"
+    if [ "$cur" = "off" ]; then
+      exec "$0" on
+    else
+      exec "$0" off
+    fi
+    ;;
+  *)
+    echo "Usage: $0 {status|on|off|toggle|restart}" >&2
+    exit 1
+    ;;
+esac

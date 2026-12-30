@@ -1,0 +1,231 @@
+{
+  "id": "xiaomi-rosy",
+  "name": "Xiaomi Redmi 5",
+  "maker": "Xiaomi",
+  "model": "MDG1",
+  "codename": "rosy",
+  "maintainer": "Soulflake",
+  "contact": "soulflaked (Discord) / @YahiaXR (GitHub)",
+  "added": "2026-12-20",
+  "summary": "Runs smoothly on mainline Linux 7.1.3-msm8953, boots via lk2nd, with GPU/CPU/zram tuning. Supports Wi-Fi, Bluetooth, speaker, flashlight, vibration, notification LED, sensors, calling/SMS, front camera, and rear camera (with included kernel patch)",
+  "photo": "photo.jpg",
+  "photo_caption": "",
+  "specs": [
+    [
+      "SoC",
+      "Qualcomm Snapdragon 450 (MSM8953)"
+    ],
+    [
+      "CPU",
+      "8× ARM Cortex-A53 (up to 1.80 GHz)"
+    ],
+    [
+      "GPU",
+      "Adreno 506 (freedreno, OpenGL ES 3.1)"
+    ],
+    [
+      "RAM",
+      "2/3/4 GB LPDDR3"
+    ],
+    [
+      "Storage",
+      "16/32/64 GB eMMC + microSD"
+    ],
+    [
+      "Display",
+      "5.7″ IPS LCD 720×1440"
+    ],
+    [
+      "Battery",
+      "3300 mAh"
+    ],
+    [
+      "Kernel",
+      "linux-postmarketos-qcom-msm8953 7.1.3 (mainline)"
+    ],
+    [
+      "Released",
+      "2017"
+    ]
+  ],
+  "install": {
+    "markdown": "## 1. Install the tools on your computer\n\n```sh\nsudo pacman -S --needed git python python-pip base-devel util-linux libarchive \\\n  dosfstools mtools e2fsprogs zstd rsync arch-install-scripts \\\n  qemu-user-static qemu-user-static-binfmt android-tools multipath-tools\n```\n\n## 2. Get ztOS\n\n```sh\nmkdir -p ~/ztos && cd ~/ztos\ngit clone https://github.com/Zerone-Laboratories/ztconflo.git\ngit clone -b port/xiaomi-rosy https://github.com/YahiaXR/ztOS.git\ngit clone https://gitlab.postmarketos.org/postmarketOS/pmaports.git\ncd ztOS\ninstaller/ztos doctor\n```\n\n*(Optional: for the 12 MP rear `IMX486` camera, apply `devices/xiaomi-rosy/kernel/0001-xiaomi-rosy-rear-imx486-and-aw87319.patch` and copy `devices/xiaomi-rosy/kernel/imx486.c` into the `linux-postmarketos-qcom-msm8953` 7.1.3 kernel build with `CONFIG_VIDEO_IMX486=m`. Front `OV5675` works on the stock kernel.)*\n\n## 3. Unlock the bootloader\n\n1. On MIUI: **Settings → About phone** → tap **MIUI version** 7 times.\n2. In **Additional settings → Developer options**, turn on **OEM unlocking** and **USB debugging**, and bind your Mi account under **Mi Unlock status**.\n3. Power off, hold **Volume Down + Power** to enter fastboot, and unlock with Xiaomi's **Mi Unlock** tool (or `fastboot oem unlock` if already authorised). This wipes the phone.\n\n## 4. Install ztOS\n\nBuild the base GSI and then the Redmi 5 image with `ztconflo`:\n\n```sh\ncd ~/ztos/ztOS\ninstaller/ztos build --target gsi\n\ncd ~/ztos/ztconflo\npython -m ztconflo build xiaomi-rosy \\\n  --registry ../ztOS \\\n  --pmaports ../pmaports \\\n  --ztos-src ../ztOS \\\n  --gsi ../ztOS/build/ztos/gsi/ztos-gsi-*-aarch64.tar.zst \\\n  --out ./out\n```\n\nThe build takes about 1–1½ hours the first time.\n\nWith the phone in fastboot (**Volume Down + Power**):\n\n```sh\ncd ~/ztos/ztconflo/out/xiaomi-rosy\nfastboot flash boot lk2nd.img        # skip if lk2nd-msm8953 is already installed\nfastboot -S 256M flash userdata rootfs.img\nfastboot reboot\n```\n\n## 5. Start ztOS\n\nThe first boot takes about a minute. Log in over USB (`alarm` / `alarm`, change with `passwd`), resize the root filesystem, then build and enable the Redmi 5 hardware helpers (speaker amp, torch, offline charger, Qualcomm modem/Q6Voice, non-HT Wi-Fi, Bluetooth, and firmware loader):\n\n```sh\nssh alarm@172.16.42.1\nsudo resize2fs /dev/mmcblk0p49\n\ngit clone -b port/xiaomi-rosy https://github.com/YahiaXR/ztOS.git && cd ztOS\nmake -j1 -C devices/xiaomi-rosy/userspace\nsudo make -C devices/xiaomi-rosy/userspace install PREFIX=/usr/local\nsudo make -j1 -C devices/xiaomi-rosy/userspace modem-deps PREFIX=/usr\nmake -j1 -C ztmetro modemd/ztoscorenetworkingd-mm\nsudo install -Dm755 ztmetro/modemd/ztoscorenetworkingd-mm /usr/local/sbin/ztoscorenetworkingd\nsudo ln -sf /dev/null /etc/systemd/system/wpa_supplicant.service\nsudo systemctl daemon-reload\nsudo systemctl enable --now \\\n  msm-firmware-loader msm-firmware-loader-unpack rmtfs wifi-nonht \\\n  aw87319 zrn-bluetooth bluetooth ztos-bt-agent zrn-flash zrn-camera \\\n  ztos-fastcharge ztos-gpu-tuning ztos-memory-policy \\\n  ztoscorenetworking-modem ztoscorenetworking\nsudo reboot\n```"
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": "via lk2nd-msm8953"
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Mobile data",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "SIM and signal",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "SMS",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "Calls",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "working",
+      "notes": "needs included kernel patch for rear camera"
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztOSIAL (ztos-ial test)",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Hardware",
+      "feature": "Notification LED",
+      "status": "working",
+      "notes": ""
+    }
+  ],
+  "notes": []
+}

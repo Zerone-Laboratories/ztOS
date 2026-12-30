@@ -1,0 +1,225 @@
+{
+  "id": "xiaomi-courbet",
+  "name": "Mi 11 Lite 4G",
+  "maker": "Xiaomi",
+  "model": "",
+  "codename": "courbet",
+  "maintainer": "qualixxe",
+  "contact": "https://t.me/qualixxe096",
+  "added": "2026-12-20",
+  "summary": "Version: 0.2.3 BETA 1.3 (BETA-1.3)\nKernel: 6.17.0-courbet+ #6 (mainline, built for this device)\nUserspace: Arch Linux ARM, systemd\nShell: ztMETRO (wlroots 0.20, OpenGL ES)\nGPU: Mesa 26.3.1, freedreno (Adreno 618)\nLicense: GPL-3.0 (ztOS), LGPL-2.1+ (ztOSIAL), GPL-2.0 (kernel)\n\n• Working: display, touch, Wi-Fi, Bluetooth, both speakers, mic, data, gpu\n• Not working: camera, charging status detection\n\n(bug in the photo is no longer there, it's just the only photo I took)",
+  "photo": "photo.jpg",
+  "photo_caption": "",
+  "specs": [
+    [
+      "SoC",
+      "Qualcomm SM7150 Snapdragon 732G (8 nm)"
+    ],
+    [
+      "CPU",
+      "Octa-core (2x 2.3 GHz Kryo 470 Gold + 6x 1.8 GHz Kryo 470 Silver)"
+    ],
+    [
+      "GPU",
+      "Adreno 618"
+    ],
+    [
+      "RAM",
+      "4 GB / 6 GB / 8 GB LPDDR4X"
+    ],
+    [
+      "Storage",
+      "64 GB / 128 GB UFS 2.2"
+    ],
+    [
+      "Display",
+      "6.55-inch AMOLED, 1080 x 2400 pixels, 90 Hz, HDR10"
+    ],
+    [
+      "Battery",
+      "4250 mAh Li-Polymer, 33 W wired fast charging"
+    ],
+    [
+      "Kernel",
+      "6.17.0-courbet+ #6 (mainline)"
+    ],
+    [
+      "Released",
+      "April 2021"
+    ]
+  ],
+  "install": {
+    "markdown": "> **This erases the phone.** Flashing replaces only `boot` and `userdata`, wiping all Android apps and personal files.\n\n## What you need\n\n- Xiaomi Mi 11 Lite 4G (`courbet`, exact model **M2101K9AG** only)\n- A Windows, Linux, or macOS PC with 12 GB of free disk space\n- A USB cable and the phone charged above 50%\n\n## 1. Install the tools on your computer\n\nFor manual flashing, install `xz` / `tar` (or 7-Zip on Windows) and Android `platform-tools` **34.0.5** (newer 35.x releases crash on this bootloader).\n\n*Note: On Windows, you can skip manual tool setup if you use the automated `flash-ztos.bat` flasher from the release page.*\n\n## 2. Get ztOS\n\nDownload the release package and optional Windows flasher from the [ztos-courbet releases](https://github.com/qualixxe/ztos-courbet/releases) page, then unpack the archive:\n\n```sh\ntar -xJf ztOS-courbet-0.2.3-beta1.3.tar.xz\n```\n\n## 3. Unlock the bootloader\n\n1. Enable **Developer options**, **OEM unlocking**, and **USB debugging** in Android settings.\n2. Bind your Mi Account in **Mi Unlock status** and wait out Xiaomi's timer.\n3. Boot into fastboot mode (`Volume Down + Power`) and unlock the phone with the official Mi Unlock tool.\n\n## 4. Install ztOS\n\n**Option A: Windows automated flasher**\n1. Put `flash-ztos.bat` into the same folder as the extracted `.img` files.\n2. Boot the phone into fastboot mode (`Volume Down + Power`), double-click `flash-ztos.bat`, and follow the prompts (it checks image sizes, grabs `platform-tools` 34.0.5 automatically if needed, flashes both partitions, and reboots).\n\n**Option B: Manual fastboot (Linux / macOS / Windows)**\n```sh\nadb reboot bootloader\nfastboot flash boot boot.img\nfastboot flash userdata ztos-courbet-root-0.2.3-beta1.3.img\nfastboot reboot\n```\n\nWait 2–3 minutes for the 8 GiB system image to finish writing.\n\n## 5. Start ztOS\n\n1. After first boot (~1 minute), swipe up the ztMETRO lock screen.\n2. Open **Terminal** and change both default passwords (`alarm` / `alarm` and `root` / `root`) via `passwd` and `sudo passwd root`.\n3. Expand the root partition online to use all internal storage: `sudo resize2fs /dev/disk/by-partlabel/userdata`.\n4. Connect to Wi-Fi in **Settings** or `nmtui`.\n\n## If something goes wrong\n\n- **`fastboot` crashes (`Fetching super ... unknown command`):** Switch from `platform-tools` 35.x to **34.0.5**, or use `flash-ztos.bat` on Windows.\n- **Rootfs fails to mount at boot:** Connect via USB serial (`/dev/ttyACM0` or Windows COM port) to inspect logs or run `e2fsck -fy /dev/disk/by-partlabel/userdata`.\n- **Return to Android:** Boot into fastboot mode and flash an official MIUI/HyperOS fastboot ROM for `courbet`."
+  },
+  "features": [
+    {
+      "category": "Boot",
+      "feature": "Booting from internal storage",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "Panel",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "Brightness",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Display",
+      "feature": "GPU",
+      "status": "working",
+      "notes": "Only 60hz"
+    },
+    {
+      "category": "Input",
+      "feature": "Touchscreen",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Power and volume keys",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Input",
+      "feature": "Vibration",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "CPU, frequency scaling",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Battery and charging",
+      "status": "partial",
+      "notes": ""
+    },
+    {
+      "category": "Power",
+      "feature": "Sleep (suspend)",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Wi-Fi",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Bluetooth",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "Mobile data",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Network",
+      "feature": "USB networking",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "SIM and signal",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "SMS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Modem",
+      "feature": "Calls",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Speaker",
+      "status": "working",
+      "notes": ""
+    },
+    {
+      "category": "Audio",
+      "feature": "Microphone",
+      "status": "untested",
+      "notes": "I didn't tested, but It should work"
+    },
+    {
+      "category": "Audio",
+      "feature": "Headphones",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Ambient light",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Accelerometer, gyroscope",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Sensors",
+      "feature": "Proximity",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Camera",
+      "feature": "Cameras",
+      "status": "broken",
+      "notes": ""
+    },
+    {
+      "category": "Location",
+      "feature": "GPS",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "ztMETRO",
+      "status": "untested",
+      "notes": ""
+    },
+    {
+      "category": "Software",
+      "feature": "Android apps (Waydroid)",
+      "status": "working",
+      "notes": "I haven't tested waydroid, but it should work. Apps installed from the App Store also work."
+    },
+    {
+      "category": "Software",
+      "feature": "ztOSIAL (ztos-ial test)",
+      "status": "untested",
+      "notes": ""
+    }
+  ],
+  "notes": []
+}

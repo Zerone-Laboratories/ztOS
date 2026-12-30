@@ -13,6 +13,7 @@ struct zmg_vertex { float x, y, z; };
 
 bool zmg_init(struct wl_display *display, struct wl_surface *surface, int w, int h, int scale);
 bool zmg_ready(void);
+void zmg_size(int w, int h, int scale);
 void zmg_begin(int w, int h, int scale);
 bool zmg_end(void);
 void zmg_clip(double x, double y, double w, double h);

@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.ztos
+Exec=/usr/local/bin/ztfiles --portal

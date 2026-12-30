@@ -19,8 +19,9 @@ $(info removed programs built for another machine, to build them here: $(FOREIGN
 endif
 
 all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
-	csf/ztoscsf notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
-	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial
+	coru/ztoscoru notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
+	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial \
+	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring
 
 sounds/ztos-sounds: sounds/ztos-sounds.c
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags libpulse) -o $@ $< $(shell pkg-config --libs libpulse) -lm
@@ -37,8 +38,15 @@ RETRO_DEPS = $(RETRO) core/zrnboard.h retro/dotmatrix.h retro/dm-launcher.h retr
 DM_WRAP = retro/dm-wrap.c
 DM_WRAP_LDFLAGS = -Wl,--wrap=cairo_fill,--wrap=cairo_fill_preserve,--wrap=cairo_stroke,--wrap=cairo_stroke_preserve,--wrap=cairo_paint
 
-ztmetro: ztmetro.c auth/prompt.c xdg-shell-protocol.h $(RETRO_DEPS) $(DM_WRAP)
-	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
+# ztMETRO's own version (VERSION here; ztOS's is ../VERSION) and, in a git
+# checkout, the commit: built into the shell, which tells Settings' About
+# page at run time ($XDG_RUNTIME_DIR/ztmetro.version)
+ZTMETRO_VERSION := $(shell tr -d ' \n' < VERSION 2>/dev/null)
+ZTMETRO_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+VERSION_FLAGS = -DZTMETRO_VERSION='"$(ZTMETRO_VERSION)"' -DZTMETRO_COMMIT='"$(ZTMETRO_COMMIT)"'
+
+ztmetro: ztmetro.c auth/prompt.c $(wildcard desk/*.c desk/*.h) xdg-shell-protocol.h VERSION $(RETRO_DEPS) $(DM_WRAP)
+	$(CC) $(CFLAGS) $(WARN) -DWLR_USE_UNSTABLE -I. $(VERSION_FLAGS) $(shell pkg-config --cflags $(PKGS)) $(IAL_FLAGS) \
 		-o $@ ztmetro.c $(RETRO) $(DM_WRAP) $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(PKGS)) $(IAL_LIBS) -lm -lpthread
 
 # the DotMatrix screens rendered offscreen to PNG files, to check them without a phone
@@ -67,8 +75,20 @@ APP_LIBS = $(DM_WRAP_LDFLAGS) $(shell pkg-config --libs $(APP_PKGS)) $(IAL_LIBS)
 camera/ztcamera: camera/ztcamera.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ camera/ztcamera.c $(CORE) $(APP_LIBS)
 
-settings/ztsettings: settings/ztsettings.c settings/boostpage.h $(CORE_DEPS)
-	$(APP_BUILD) -o $@ settings/ztsettings.c $(CORE) $(APP_LIBS)
+# the passcode daemon (root) and its tool; Settings and the shell speak to it
+# through passcoded/passcode-proto.h
+passcoded/zrn-passcoded: passcoded/zrn-passcoded.c passcoded/passcode-proto.h ztos-user.h
+	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcoded.c -lcryptsetup -lcrypto -lpthread
+
+# the session keyring opened with the lock's passcode (needs libsystemd)
+keyring/zrn-keyring: keyring/zrn-keyring.c
+	$(CC) $(CFLAGS) $(WARN) -o $@ keyring/zrn-keyring.c $$(pkg-config --cflags --libs libsystemd)
+
+passcoded/zrn-passcode: passcoded/zrn-passcode.c passcoded/passcode-proto.h
+	$(CC) $(CFLAGS) $(WARN) -o $@ passcoded/zrn-passcode.c
+
+settings/ztsettings: settings/ztsettings.c settings/boostpage.h settings/passcodepage.h settings/wallget.h store/json.c store/json.h passcoded/passcode-proto.h VERSION $(CORE_DEPS)
+	$(APP_BUILD) $(VERSION_FLAGS) -o $@ settings/ztsettings.c store/json.c $(CORE) $(APP_LIBS) -lz
 
 devtest/zrndevtest: devtest/zrndevtest.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devtest/zrndevtest.c $(CORE) $(APP_LIBS)
@@ -82,7 +102,7 @@ devices/ztdevices: devices/ztdevices.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ devices/ztdevices.c $(CORE) $(APP_LIBS)
 
 # File browser: the same ZrnMetroCore pages, tilt and turnstile transitions.
-files/ztfiles: files/ztfiles.c $(CORE_DEPS)
+files/ztfiles: files/ztfiles.c files/fileops.h files/portal.h $(CORE_DEPS)
 	$(APP_BUILD) $(shell pkg-config --cflags gio-2.0) -o $@ files/ztfiles.c $(CORE) $(APP_LIBS) $(shell pkg-config --libs gio-2.0)
 
 # OSIAL Management: ztOSIAL's interfaces, whether they answer, and the device's capabilities
@@ -123,7 +143,7 @@ contacts/ztcontacts: contacts/ztcontacts.c comm/comm.h comm/contact-store.h $(CO
 
 # the App Store: the repos in pacman.conf and the AUR (see store/README.md)
 STORE = store/ztstore.c store/util.c store/json.c store/pkg.c store/repo.c store/appstream.c store/aur.c \
-	store/sections.c store/search.c store/jobs.c store/icons.c store/install.c
+	store/sections.c store/search.c store/jobs.c store/icons.c store/install.c store/ztapps.c
 STORE_PKGS = librsvg-2.0 zlib
 store/ztstore: $(STORE) $(wildcard store/*.h) $(CORE_DEPS)
 	$(APP_BUILD) -DHAVE_RSVG $(shell pkg-config --cflags $(STORE_PKGS)) -o $@ $(STORE) $(CORE) $(APP_LIBS) \
@@ -144,6 +164,23 @@ browser/superscan: $(BROWSER) browser/webview.h browser/linux-dmabuf-v1-client-p
 
 # kept out of `all`/`install` until WPE is confirmed on the phone, so a missing
 # package cannot break the main build
+# ztWhatsApp: each part has its own Makefile. The engine needs nlohmann-json to build.
+.PHONY: whatsapp install-whatsapp clean-whatsapp
+whatsapp:
+	$(MAKE) -C whatsapp/engine
+	$(MAKE) -C whatsapp/ui
+	$(MAKE) -C whatsapp/notify
+
+install-whatsapp: whatsapp
+	$(MAKE) -C whatsapp/engine install
+	$(MAKE) -C whatsapp/ui install
+	$(MAKE) -C whatsapp/notify install
+
+clean-whatsapp:
+	$(MAKE) -C whatsapp/engine clean
+	$(MAKE) -C whatsapp/ui clean
+	$(MAKE) -C whatsapp/notify clean
+
 .PHONY: install-browser
 install-browser: browser/superscan
 	install -Dm755 browser/superscan /usr/local/bin/superscan
@@ -160,14 +197,16 @@ check-store:
 		$(CC) -std=c11 -Wall -o /tmp/ztstore-test-$$t tests/test_$$t.c util.c json.c pkg.c repo.c appstream.c aur.c sections.c -lz && \
 		/tmp/ztstore-test-$$t || exit 1; done
 
-# ztOSCoreSensorFramework: starts every piece of hardware support with the
-# system, watches them, and reports what fails
-csf/ztoscsf: csf/ztoscsf.c
-	$(CC) $(CFLAGS) $(WARN) -o $@ csf/ztoscsf.c
+# ztOSCOR-U (ztOS Central Operations Register Unit): starts every component
+# with the system, watches them, and reports what fails
+coru/ztoscoru: coru/ztoscoru.c
+	$(CC) $(CFLAGS) $(WARN) -o $@ coru/ztoscoru.c
 
+# the boot splash on the framebuffer: the logo and what systemd is starting
+# (ztos-splash.service, docs/bootsplash/README.md)
 splash/ztos-splash: splash/ztos-splash.c
-	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags cairo pangocairo) -o $@ splash/ztos-splash.c \
-		$(shell pkg-config --libs cairo pangocairo)
+	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags cairo pangocairo libsystemd) -o $@ splash/ztos-splash.c \
+		$(shell pkg-config --libs cairo pangocairo libsystemd) -lm
 
 core/xdg-shell-client-protocol.h:
 	wayland-scanner client-header $(XDG) $@
@@ -211,6 +250,9 @@ install: check-arch
 	install -Dm755 files/ztfiles /usr/local/bin/ztfiles
 	install -Dm644 files/ztfiles.desktop /usr/local/share/applications/ztfiles.desktop
 	install -Dm644 files/ztfiles.svg /usr/local/share/icons/hicolor/scalable/apps/ztfiles.svg
+	install -Dm644 files/portal/ztos.portal /usr/share/xdg-desktop-portal/portals/ztos.portal
+	install -Dm644 files/portal/org.freedesktop.impl.portal.desktop.ztos.service /usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.ztos.service
+	install -Dm644 files/portal/portals.conf /etc/xdg/xdg-desktop-portal/portals.conf
 	install -Dm755 sound/ztsound /usr/local/bin/ztsound
 	install -Dm644 sound/ztsound.desktop /usr/local/share/applications/ztsound.desktop
 	install -Dm644 sound/ztsound.svg /usr/local/share/icons/hicolor/scalable/apps/ztsound.svg
@@ -229,6 +271,13 @@ install: check-arch
 	install -Dm644 store/data/ztstore.svg /usr/local/share/icons/hicolor/scalable/apps/ztstore.svg
 	install -Dm755 perfd/zrnperfd /usr/local/sbin/zrnperfd
 	install -Dm644 perfd/zrnperfd.service /etc/systemd/system/zrnperfd.service
+	install -Dm755 passcoded/zrn-passcoded /usr/local/sbin/zrn-passcoded
+	install -Dm755 passcoded/zrn-passcode /usr/local/sbin/zrn-passcode
+	install -Dm644 passcoded/zrn-passcoded.service /etc/systemd/system/zrn-passcoded.service
+	install -Dm644 passcoded/README.md /usr/local/share/doc/ztos/zrn-passcode.md
+	install -Dm755 keyring/zrn-keyring /usr/local/bin/zrn-keyring
+	install -Dm644 keyring/org.gnome.keyring.SystemPrompter.service /usr/local/share/dbus-1/services/org.gnome.keyring.SystemPrompter.service
+	install -Dm644 keyring/org.gnome.keyring.PrivatePrompter.service /usr/local/share/dbus-1/services/org.gnome.keyring.PrivatePrompter.service
 	install -Dm755 touchkeyd/ztos-touchkeyd /usr/local/sbin/ztos-touchkeyd
 	install -Dm644 touchkeyd/ztos-touchkeyd.service /etc/systemd/system/ztos-touchkeyd.service
 	install -Dm755 sensord/ztoscsf-sensord /usr/local/sbin/ztoscsf-sensord
@@ -236,7 +285,7 @@ install: check-arch
 	install -Dm755 modemd/ztoscorenetworkingd /usr/local/sbin/ztoscorenetworkingd
 	install -Dm644 modemd/ztoscorenetworking-modem.service /etc/systemd/system/ztoscorenetworking-modem.service
 	install -Dm644 modemd/ztoscorenetworking.service /etc/systemd/system/ztoscorenetworking.service
-	install -Dm755 csf/ztoscsf /usr/local/sbin/ztoscsf
+	install -Dm755 coru/ztoscoru /usr/local/sbin/ztoscoru
 	install -Dm755 notifyd/ztnotifyd /usr/local/bin/ztnotifyd
 	install -Dm755 phone/ztphone /usr/local/bin/ztphone
 	install -Dm755 messages/ztmessages /usr/local/bin/ztmessages
@@ -248,16 +297,34 @@ install: check-arch
 	install -Dm644 contacts/google-client.json.template /usr/local/share/ztos/google-client.json.template
 	install -Dm644 -t /usr/local/share/applications comm/ztphone.desktop comm/ztmessages.desktop comm/ztcontacts.desktop
 	install -Dm644 -t /usr/local/share/icons/hicolor/scalable/apps comm/ztphone.svg comm/ztmessages.svg comm/ztcontacts.svg
-	install -Dm644 csf/components /etc/ztoscoresensorframework/components
-	install -Dm644 csf/ztoscoresensorframework.service /etc/systemd/system/ztoscoresensorframework.service
+	install -Dm644 coru/components /etc/ztoscoru/components
+	install -Dm644 coru/ztoscoru.service /etc/systemd/system/ztoscoru.service
+
+# A desktop or tablet (x86-64, no S9 hardware): the shell and what its session
+# needs, none of the phone's daemons (zrnperfd, modemd, sensord, touchkeyd,
+# the splash); a landscape panel is laid on its side (config `panel_turn`) and
+# desktop/zrn-iio-orient turns it from iio-sensor-proxy's accelerometer.
+DESKTOP = ztmetro apps/ztapps settings/ztsettings notifyd/ztnotifyd sounds/ztos-sounds auth/ztos-polkit-agent
+desktop: $(DESKTOP)
+
+install-desktop: $(DESKTOP)
+	install -Dm755 -t /usr/local/bin $(DESKTOP) ztmetro-session desktop/zrn-iio-orient
+	install -Dm755 -t /usr/local/bin ../os/overlay/usr/local/bin/ztos-askpass ../os/overlay/usr/local/bin/ztos-bt-state
+	install -Dm644 -t /usr/local/share/fonts/segoe ../os/overlay/usr/local/share/fonts/segoe/*.ttf
+	install -Dm644 -t /usr/local/share/fonts/selawik ../os/fonts/selawik/*
+	install -Dm644 -t /usr/local/share/sounds/ztos/keyboard ../os/overlay/usr/local/share/sounds/ztos/keyboard/*.wav
+	install -Dm644 ../os/overlay/etc/fonts/conf.d/45-ztos-segoe.conf /etc/fonts/conf.d/45-ztos-segoe.conf
+	install -Dm644 desktop/ztmetro.desktop /usr/share/wayland-sessions/ztmetro.desktop
+	install -Dm644 desktop/50-zrn-iio-orient.rules /etc/polkit-1/rules.d/50-zrn-iio-orient.rules
+	fc-cache -f >/dev/null 2>&1 || true
 
 clean:
-	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd csf/ztoscsf notifyd/ztnotifyd splash/ztos-splash \
+	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
 		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 
 # Uses a private Wayland seat; does not touch the running compositor or display.
-.PHONY: check-arch check-keyboard
+.PHONY: check-arch check-keyboard desktop install-desktop
 check-keyboard: xdg-shell-protocol.h
 	$(CC) -O0 -g $(WARN) -DWLR_USE_UNSTABLE -I. $(shell pkg-config --cflags $(PKGS)) \
 		-o /tmp/ztmetro-keyboard-test tests/keyboard-trackpad.c $(shell pkg-config --libs $(PKGS)) -lm
@@ -283,3 +350,7 @@ check-demoloop-stop:
 # The native agent uses polkit's async callback API directly.
 auth/ztos-polkit-agent: auth/ztos-polkit-agent.c
 	$(CC) $(CFLAGS) $(WARN) $(shell pkg-config --cflags polkit-agent-1 gio-unix-2.0) -o $@ $< $(shell pkg-config --libs polkit-agent-1 gio-unix-2.0)
+
+# ZroovMusic UI; playback is zroovd (zroovmusic/engine).
+zroovmusic/ztzroovmusic: zroovmusic/ztzroovmusic.c zroovmusic/zv-icons.h $(CORE_DEPS)
+	$(APP_BUILD) -o $@ zroovmusic/ztzroovmusic.c store/json.c $(CORE) $(APP_LIBS) -lpthread -lm -lz
