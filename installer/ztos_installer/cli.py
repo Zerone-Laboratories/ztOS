@@ -223,7 +223,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command")
 
     def with_settings(p):
-        p.add_argument("--target", choices=["qemu", "starlte", "fujitsu-tablet", "gsi"])
+        p.add_argument("--target", choices=["qemu", "starlte", "talkman", "fujitsu-tablet", "gsi"])
         p.add_argument("--arch", choices=["aarch64", "x86_64"], help="the GSI's architecture (a device has its own)")
         p.add_argument("--user")
         p.add_argument("--password", help="(else asked; never stored)")
