@@ -48,6 +48,7 @@ SOCK = os.path.join(RUN, "ztos-sound.sock")
 STATE = os.path.join(RUN, "ztos-sound-state.json")
 CONF = os.path.join(RUN, "ztos-sound-chain.conf")
 SINK = "ztos-eq"
+FULL = 65536  # 100%, as pactl counts
 SOFA = "/usr/share/libmysofa/default.sofa"
 LADSPA = "lsp-plugins-ladspa"
 LSP = "http://lsp-plug.in/plugins/ladspa/"
@@ -435,7 +436,7 @@ def conf_text(graph, ctl, target, description):
     w("   audio.channels = 2")
     w("   audio.position = [ FL FR ]")
     w("   capture.props = { node.name = %s media.class = Audio/Sink priority.session = 3000 node.pause-on-idle = true }" % SINK)
-    w('   playback.props = { node.name = %s.out node.passive = true target.object = "%s" stream.dont-remix = true node.dont-fallback = true }' % (SINK, target))
+    w('   playback.props = { node.name = %s.out node.passive = true target.object = "%s" stream.dont-remix = true node.dont-fallback = true node.linger = true state.restore-target = false }' % (SINK, target))
     w("  }")
     w(" }")
     w("]")
@@ -443,6 +444,39 @@ def conf_text(graph, ctl, target, description):
 
 
 # ---- the daemon ------------------------------------------------------------
+def device_routes(dump):
+    """device id -> its output routes (a speaker, a headphone jack...), each with
+    the card.profile.device numbers it plays through and whether it is there"""
+    out = {}
+    for o in dump:
+        if not o.get("type", "").endswith(":Device"):
+            continue
+        params = (o.get("info") or {}).get("params", {})
+        for active, rs in ((True, params.get("Route", [])), (False, params.get("EnumRoute", []))):
+            for x in rs:
+                if x.get("direction") == "Output":
+                    on = x.get("devices", [])
+                    if active and "device" in x:
+                        on = [x["device"]]
+                    out.setdefault(o["id"], []).append({
+                        "name": (x.get("name") or "") + " " + (x.get("description") or ""),
+                        "devices": on, "active": active, "there": x.get("available") != "no"})
+    return out
+
+
+def sink_routes(sink, devices):
+    """The routes a sink plays through: the one in use, else those it could."""
+    mine = [r for r in devices.get(sink.get("device.id"), [])
+            if sink.get("card.profile.device") in r["devices"]]
+    return [r for r in mine if r["active"]] or mine
+
+
+def is_there(sink, devices):
+    """False for a jack with nothing in it. (Unknown counts as there.)"""
+    routes = sink_routes(sink, devices)
+    return not routes or any(r["there"] for r in routes)
+
+
 def classify(sink, devices):
     """speaker | headphones | bluetooth, from a sink's properties"""
     name = sink.get("node.name", "")
@@ -453,7 +487,7 @@ def classify(sink, devices):
         return "headphones"
     if "usb" in name.lower() or sink.get("device.bus") == "usb":
         return "headphones"
-    route = devices.get(sink.get("device.id"), "")
+    route = " ".join(r["name"] for r in sink_routes(sink, devices))
     if any(k in route.lower() for k in ("headphone", "headset", "earphone")):
         return "headphones"
     return "speaker"
@@ -485,6 +519,11 @@ class Daemon:
         self.running = True
         self.default_ok = False
         self.last_build = 0.0
+        self.known = None          # the outputs that were there at the last look
+        self.recent = None         # headphones that came last
+        self.lost = 0
+        self.route_at = 0.0        # when to look that the chain still plays where it should
+        self.volume = None         # the chain's own volume, as last seen
 
     # config
     def load(self):
@@ -525,18 +564,15 @@ class Daemon:
         d = self.pw_dump()
         if d is None:
             return False
-        routes = {}
-        for o in d:
-            if o.get("type", "").endswith(":Device"):
-                for r in o.get("info", {}).get("params", {}).get("Route", []):
-                    if r.get("direction") == "Output":
-                        routes[o["id"]] = (r.get("name") or "") + " " + (r.get("description") or "")
+        routes = device_routes(d)
         sinks = []
         for o in d:
             if not o.get("type", "").endswith(":Node"):
                 continue
-            pr = o.get("info", {}).get("props", {})
-            if pr.get("media.class") != "Audio/Sink" or pr.get("node.name", "").startswith(SINK):
+            pr = (o.get("info") or {}).get("props", {})  # (null while it is being made)
+            if pr.get("media.class") != "Audio/Sink" or pr.get("node.name", "").startswith((SINK, "auto_null")):
+                continue
+            if not is_there(pr, routes):
                 continue
             pr = dict(pr)
             pr["id"] = o["id"]
@@ -548,14 +584,7 @@ class Daemon:
             self.outputs.append({"name": name, "desc": s.get("node.description", name),
                                  "priority": s.get("priority.session", 0), "profile": prof,
                                  "pinned": name in self.cfg["device_profiles"]})
-        want = self.cfg["output"]
-        names = [o["name"] for o in self.outputs]
-        if want != "auto" and want in names:
-            target = want
-        elif self.outputs:
-            target = max(self.outputs, key=lambda o: o["priority"])["name"]
-        else:
-            target = None
+        target = self.choose()
         for o in self.outputs:
             o["current"] = o["name"] == target
         prof = next((o["profile"] for o in self.outputs if o["name"] == target), "speaker")
@@ -567,14 +596,111 @@ class Daemon:
             self.write_state()
             return True
         self.active = prof
-        old = self.target
         self.target = target
-        if old != target or self.chain is None or self.chain.poll() is not None or self.node_id is None:
+        if self.chain is None or self.chain.poll() is not None or self.node_id is None:
             self.rebuild()
         elif changed:
             self.after_profile_change()
+        self.keep_route()
         self.write_state()
         return True
+
+    def choose(self):
+        """Which output: headphones as they come, the speaker as they go; between
+        those, the one that was chosen."""
+        by_name = {o["name"]: o for o in self.outputs}
+        if self.known is not None:
+            came = [n for n in by_name if n not in self.known and by_name[n]["profile"] != "speaker"]
+            if came:
+                self.recent = came[-1]
+                if self.cfg["output"] != "auto" and self.cfg["output"] not in came:
+                    self.cfg["output"] = "auto"  # (a choice made before they were there)
+                    self.touch_save()
+        self.known = set(by_name)
+        if self.cfg["output"] in by_name:
+            return self.cfg["output"]
+        if not by_name:
+            return None
+        return max(self.outputs, key=lambda o: (o["profile"] != "speaker", o["name"] == self.recent, o["priority"]))["name"]
+
+    def pactl_json(self, what):
+        try:
+            return json.loads(subprocess.check_output(["pactl", "-f", "json", "list", what],
+                                                      timeout=5, stderr=subprocess.DEVNULL))
+        except Exception:
+            return None
+
+    def keep_route(self):
+        """The chain plays into the target, wherever its stream was sent. (Moved,
+        not built again: no gap in the sound.) Then the volume is the chain's."""
+        self.route_at = 0.0
+        if self.node_id is None or not self.target:
+            return
+        sinks, streams = self.pactl_json("sinks"), self.pactl_json("sink-inputs")
+        if sinks is None or streams is None:
+            self.route_at = time.time() + 1
+            return
+        at = {k["index"]: k["name"] for k in sinks}
+        if self.target not in at.values():
+            return
+        ours = [si for si in streams if si.get("properties", {}).get("node.name") == SINK + ".out"]
+        if not ours:
+            # its output went away and took the stream with it: looked at twice, then built again
+            self.lost += 1
+            if self.lost < 2:
+                self.route_at = time.time() + 1
+            else:
+                log("the chain plays nowhere: again")
+                self.lost = 0
+                self.stop_chain()
+                self.eval_at = time.time() + 0.1
+            return
+        self.lost = 0
+        for si in ours:
+            if at.get(si.get("sink")) != self.target:
+                log("the chain to %s" % self.target)
+                subprocess.run(["pactl", "move-sink-input", str(si["index"]), self.target], stderr=subprocess.DEVNULL)
+        self.move_inputs(sinks, streams)
+        self.lift_real(sinks)
+
+    @staticmethod
+    def volume_of(sinks, name):
+        for k in sinks:
+            if k["name"] == name and k.get("volume"):
+                return max(v["value"] for v in k["volume"].values())
+        return None
+
+    def set_volume(self, name, value):
+        subprocess.run(["pactl", "set-sink-volume", name, str(value)], stderr=subprocess.DEVNULL)
+
+    # The volume keys turn the default output, which is the chain. The real one
+    # under it stays full, or the two would multiply and full would be out of
+    # reach. A headset over Bluetooth keeps its own volume: it has its own keys.
+    def lift_real(self, sinks):
+        ours, real = self.volume_of(sinks, SINK), self.volume_of(sinks, self.target)
+        if ours is None or real is None:
+            return
+        self.volume = ours
+        if self.active == "bluetooth" or real >= FULL:
+            return
+        # turned down first, then the real one up: never louder on the way
+        if real < ours:
+            self.set_volume(SINK, real)
+            self.volume = real
+        self.set_volume(self.target, FULL)
+
+    def quiet_real(self):
+        """Before the chain stops: what then plays straight into the real
+        outputs plays as loud as through the chain, not full."""
+        if self.volume is None:
+            return
+        sinks = self.pactl_json("sinks") or []
+        ours = self.volume_of(sinks, SINK)
+        level = self.volume if ours is None else ours
+        for o in self.outputs:
+            real = self.volume_of(sinks, o["name"])
+            if o["profile"] != "bluetooth" and real is not None and real > level:
+                self.set_volume(o["name"], level)
 
     def after_profile_change(self):
         key = self.cfg["profiles"][self.active]["spatial"]
@@ -584,6 +710,8 @@ class Daemon:
             self.dirty_params = True
 
     def stop_chain(self):
+        if self.chain is not None:
+            self.quiet_real()
         if self.chain and self.chain.poll() is None:
             self.chain.terminate()
             try:
@@ -667,19 +795,21 @@ class Daemon:
             else:
                 time.sleep(0.3)
 
-    def move_inputs(self):
-        """Streams that were sent to a real output by hand go through the chain
-        again; never the chain's own output stream."""
-        try:
-            out = json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sink-inputs"],
-                                                     timeout=5, stderr=subprocess.DEVNULL))
-        except Exception:
-            return
-        for si in out:
+    def move_inputs(self, sinks=None, streams=None):
+        """Streams that sit on a real output (sent there by hand, or remembered
+        there) go through the chain again: past it they are at the real one's
+        full volume, or silent on an empty jack. Never the chain's own stream,
+        nor one whose program asked for that output itself."""
+        sinks = self.pactl_json("sinks") if sinks is None else sinks
+        streams = self.pactl_json("sink-inputs") if streams is None else streams
+        at = {k["index"]: k["name"] for k in sinks or []}
+        for si in streams or []:
             pr = si.get("properties", {})
-            if pr.get("node.name", "").startswith(SINK) or pr.get("node.link-group"):
+            if pr.get("node.name", "").startswith(SINK) or pr.get("node.link-group") or pr.get("target.object"):
                 continue
-            subprocess.run(["pactl", "move-sink-input", str(si["index"]), SINK], stderr=subprocess.DEVNULL)
+            if at.get(si.get("sink"), SINK) != SINK:
+                log("%s back through the chain" % (pr.get("application.name") or pr.get("node.name")))
+                subprocess.run(["pactl", "move-sink-input", str(si["index"]), SINK], stderr=subprocess.DEVNULL)
 
     def push(self, changes):
         if not changes or self.node_id is None:
@@ -843,7 +973,7 @@ class Daemon:
             timeout = 1.0
             if self.dirty_params or abs(self.wet - self.wet_goal) > 1e-9:
                 timeout = 0.02
-            for t in (self.save_at, self.state_at, self.eval_at):
+            for t in (self.save_at, self.state_at, self.eval_at, self.route_at):
                 if t:
                     timeout = min(timeout, max(0.0, t - now))
             try:
@@ -866,8 +996,10 @@ class Daemon:
                         data = ""
                     if data == "" and self.sub.poll() is not None:
                         self.sub = None
-                    elif "on server" in data or "on sink #" in data:
+                    elif "on server" in data or "on sink #" in data or "on card #" in data:
                         self.eval_at = now + 0.4
+                    elif "on sink-input #" in data:
+                        self.route_at = now + 0.4  # (somebody may have moved the chain's own)
             if self.eval_at and now >= self.eval_at:
                 self.eval_at = 0.0
                 if not self.evaluate():
@@ -875,6 +1007,8 @@ class Daemon:
                 else:
                     # an explicit default elsewhere (the shell's output switch) becomes the output
                     self.check_default()
+            if self.route_at and now >= self.route_at and not self.eval_at:
+                self.keep_route()
             if self.chain is not None and self.chain.poll() is not None:
                 log("chain exited")
                 self.stop_chain()
@@ -909,7 +1043,6 @@ class Daemon:
                 log("default moved to %s: now the chain's output" % cur)
                 self.cfg["output"] = cur
                 self.touch_save()
-                self.target = None
             self.set_default()
             self.move_inputs()
             self.eval_at = time.time() + 0.2

@@ -1,49 +1,703 @@
-#!/bin/sh
-# Bluetooth, as the shell shows it: every 2 s, into $XDG_RUNTIME_DIR/ztos-bt,
-#   on=0|1  connected=NAME  battery=PERCENT  streaming=0|1
-# (the status bar's icon), and the Settings tile's live back while a device
-# is connected ($XDG_RUNTIME_DIR/ztos-live/ztsettings). One of it runs per
-# session; the shell starts it.
-f=${XDG_RUNTIME_DIR:-/tmp}/ztos-bt
-live=${XDG_RUNTIME_DIR:-/tmp}/ztos-live
-demoloop=${XDG_RUNTIME_DIR:-/tmp}/ztos-demoloop.active
-mkdir -p "$live"
-while :; do
-	on=0 name= battery= streaming=0
-	if bluetoothctl show 2>/dev/null | grep -q "Powered: yes"; then
-		on=1
-		mac=$(bluetoothctl devices Connected 2>/dev/null | awk 'NR == 1 { print $2 }')
-		if [ -n "$mac" ]; then
-			info=$(bluetoothctl info "$mac" 2>/dev/null)
-			name=$(printf '%s\n' "$info" | sed -n 's/^\tAlias: //p')
-			battery=$(printf '%s\n' "$info" | sed -n 's/.*Battery Percentage: .*(\([0-9]*\)).*/\1/p')
-			pactl list short sinks 2>/dev/null | grep "bluez_output" | grep -q RUNNING && streaming=1
-		fi
-	fi
-	printf 'on=%s\nconnected=%s\nbattery=%s\nstreaming=%s\n' "$on" "$name" "$battery" "$streaming" > "$f.new"
-	mv "$f.new" "$f"
-	if [ -n "$name" ]; then
-		{
-			echo "title=Bluetooth"
-			echo "line=$name"
-			if [ -n "$battery" ]; then echo "line=battery $battery%"; else echo "line=connected"; fi
-			[ "$streaming" = 1 ] && echo "line=playing"
-			echo "count=0"
-		} > "$live/ztsettings.new"
-		cmp -s "$live/ztsettings.new" "$live/ztsettings" && rm -f "$live/ztsettings.new" ||
-			mv "$live/ztsettings.new" "$live/ztsettings"
-	elif [ -e "$demoloop" ]; then
-		{
-			echo 'title=Settings'
-			echo 'line=Display and sound'
-			echo 'line=Accounts and apps'
-			echo 'line=Personalize your phone'
-			echo 'count=0'
-		} > "$live/ztsettings.new"
-		cmp -s "$live/ztsettings.new" "$live/ztsettings" && rm -f "$live/ztsettings.new" ||
-			mv "$live/ztsettings.new" "$live/ztsettings"
-	else
-		rm -f "$live/ztsettings"
-	fi
-	sleep 2
-done
+#!/usr/bin/python3
+"""Bluetooth for the shell and Settings. One of it runs per session; the shell
+starts it. It listens to BlueZ and
+
+* writes $XDG_RUNTIME_DIR/ztos-bt when something changes:
+    on=0|1  connected=NAME  battery=PERCENT  streaming=0|1  mac=MAC
+    audio=0|1 (it is for sound: not a keyboard or a mouse)
+  and for earbuds whose own protocol it knows
+    left= right= case= (percent)  charging=l|r|lr  mode=noise|transparency|normal
+    taps=volume|none|other (what three taps do)
+  (empty: not known), and the Settings tile's live back while a device is
+  connected ($XDG_RUNTIME_DIR/ztos-live/ztsettings);
+* is the pairing agent for as long as it runs. BlueZ keeps a pairing's key only
+  while there is one: with an agent that comes and goes, headphones pair, play,
+  and are strangers again the next time;
+* tells the shell (ztmetro.ctl) when a device has connected, once its levels are
+  known, and once per charge when a side of it runs low;
+* does what Settings asks, one line on $XDG_RUNTIME_DIR/ztos-bt.sock:
+    list | search [force] | pair MAC | connect MAC | mode noise|transparency|normal
+    | taps volume|none
+  `ztos-bt-state pair MAC` sends one, and prints the answer.
+
+It does not search while a device is connected, unless asked to: searching
+costs the music its air time, and has hung the OnePlus 6's Bluetooth chip.
+"""
+import os
+import re
+import socket
+import sys
+import time
+
+RUNTIME = os.environ.get('XDG_RUNTIME_DIR', '/tmp')
+STATE = RUNTIME + '/ztos-bt'
+SOCK = RUNTIME + '/ztos-bt.sock'
+SHELL = RUNTIME + '/ztmetro.ctl'
+LIVE = RUNTIME + '/ztos-live'
+DEMOLOOP = RUNTIME + '/ztos-demoloop.active'
+SEARCH_SECONDS = 8
+LOW = 20            # percent: the earbuds' last step but none
+CARD_SECONDS = 6    # the shell's banner for a new connection, and a little
+MAC = re.compile(r'^([0-9A-F]{2}:){5}[0-9A-F]{2}$')
+
+# ---- Soundcore's protocol, over RFCOMM ------------------------------------
+# A packet: 5 bytes of direction, 2 of command, its whole length (2, little
+# endian), the body, and the sum of it all. The layout of the state is as
+# OpenSCQ30 (github.com/Oppzippy/OpenSCQ30) documents it.
+
+SC_OUT, SC_IN = b'\x08\xee\x00\x00\x00', b'\x09\xff\x00\x00\x01'
+SC_STATE, SC_BATTERY, SC_CHARGING = b'\x01\x01', b'\x01\x03', b'\x01\x04'
+SC_MODES, SC_SET_MODES = b'\x06\x01', b'\x06\x81'
+SC_SET_TAP = b'\x04\x81'     # side (0 left, 1 right), which tap, what it does
+SC_TRIPLE = 5
+# what it does: the low half with both earbuds in use, the high half with one
+SC_TAPS = {'volume': (0x11, 0x00), 'none': (0xff, 0xff)}    # left down, right up
+SC_MODE_NAMES = ['noise', 'transparency', 'normal']
+
+# by the service the earbuds offer, whose end is the model: where the sound
+# modes (7 bytes), the case's battery and the triple taps (left's; right's is two
+# further) are in the state
+SC_MODELS = {
+    '0cf12d31-fac3-4553-bd80-d6832e7b3947': {'modes': 126, 'case': 139, 'triple': 122},  # Liberty 4 NC
+}
+
+
+def sc_packet(command, body=b'', direction=SC_OUT):
+    p = direction + command + (len(body) + 10).to_bytes(2, 'little') + body
+    return p + bytes([sum(p) & 255])
+
+
+def sc_split(data):
+    """The whole packets at the start of `data`, and what is left of it."""
+    packets = []
+    while True:
+        at = data.find(SC_IN)
+        if at < 0:
+            return packets, data[-4:]
+        data = data[at:]
+        if len(data) < 9:
+            return packets, data
+        size = int.from_bytes(data[7:9], 'little')
+        if size < 10 or size > 4096:
+            data = data[5:]     # not a packet after all
+            continue
+        if len(data) < size:
+            return packets, data
+        if sum(data[:size - 1]) & 255 == data[size - 1]:
+            packets.append((data[5:7], data[9:size - 1]))
+            data = data[size:]
+        else:
+            data = data[5:]
+
+
+def sc_percent(level):
+    return level * 20 if level <= 5 else None
+
+
+def sc_read(model, command, body):
+    """What a packet says, as fields of the state."""
+    out = {}
+    if command == SC_STATE and len(body) > model['case']:
+        out['left'], out['right'] = sc_percent(body[2]), sc_percent(body[3])
+        out['charging'] = ('l' if body[4] == 1 else '') + ('r' if body[5] == 1 else '')
+        out['case'] = sc_percent(body[model['case']])
+        out['modes'] = body[model['modes']:model['modes'] + 7]
+        taps = (body[model['triple']], body[model['triple'] + 2])
+        out['taps'] = next((name for name, t in SC_TAPS.items() if t == taps), 'other')
+    elif command == SC_BATTERY and len(body) >= 2:
+        out['left'], out['right'] = sc_percent(body[0]), sc_percent(body[1])
+        if len(body) >= 3:
+            out['case'] = sc_percent(body[2])
+    elif command == SC_CHARGING and len(body) >= 2:
+        out['charging'] = ('l' if body[0] == 1 else '') + ('r' if body[1] == 1 else '')
+    elif command == SC_MODES and len(body) >= 7:
+        out['modes'] = body[:7]
+    return out
+
+
+def sc_mode_name(modes):
+    return SC_MODE_NAMES[modes[0]] if modes and modes[0] < 3 else ''
+
+
+def low_news(told, levels, charging=''):
+    """What to say of levels that have become low, None for nothing. `told` is
+    the set of those said already; one leaves it by being charged again."""
+    new = []
+    for part, level in levels.items():
+        if level is None:
+            continue
+        if level > LOW:
+            told.discard(part)
+        elif part not in told and part[0] not in charging:
+            told.add(part)
+            new.append(part)
+    if not new:
+        return None
+    level = min(levels[part] for part in new)
+    if len(new) > 1:
+        return 'Both earbuds %d%%' % level
+    return '%s %d%%' % ({'left': 'Left earbud', 'right': 'Right earbud'}.get(new[0], 'Battery'), level)
+
+
+# ---- asking the one that runs ---------------------------------------------
+
+def ask(words):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(60)
+    try:
+        s.connect(SOCK)
+        s.sendall((' '.join(words) + '\n').encode())
+        answer = b''
+        while part := s.recv(4096):
+            answer += part
+    except OSError as e:
+        print('error: ' + str(e))
+        return 1
+    text = answer.decode(errors='replace')
+    sys.stdout.write(text)
+    return 1 if text.startswith('error') else 0
+
+
+# ---- the service ----------------------------------------------------------
+
+def serve():
+    import dbus
+    import dbus.mainloop.glib
+    import dbus.service
+    from gi.repository import GLib
+
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    B = 'org.bluez'
+    ADAPTER, DEVICE = B + '.Adapter1', B + '.Device1'
+
+    class Rejected(dbus.DBusException):
+        _dbus_error_name = 'org.bluez.Error.Rejected'
+
+    def log(*words):
+        print('ztos-bt-state:', *words, file=sys.stderr, flush=True)
+
+    def iface(path, name):
+        return dbus.Interface(bus.get_object(B, path, introspect=False), name)
+
+    class Bluetooth:
+        def __init__(self):
+            self.objects = {}       # path -> interface -> properties
+            self.pairing = None     # the device we are pairing with
+            self.earbuds = {}       # device path -> what its protocol said
+            self.links = {}         # device path -> (socket, watch, model)
+            self.registered = {}    # service -> its Profile object
+            self.lost = None        # connected when the chip went away
+            self.searching = 0
+            self.up = set()         # device paths seen connected
+            self.news = set()       # those the shell is still to hear of
+            self.low = {}           # address -> the parts said to be low
+            self.card_until = 0     # when the shell's banner is gone again
+            self.written = None
+            self.pending = 0
+
+        # -- what BlueZ has
+        def adapter(self):
+            return next((p for p, i in sorted(self.objects.items()) if ADAPTER in i), None)
+
+        def powered(self):
+            a = self.adapter()
+            return bool(a and self.objects[a][ADAPTER].get('Powered'))
+
+        def devices(self):
+            return {p: i[DEVICE] for p, i in self.objects.items() if DEVICE in i}
+
+        def find(self, mac):
+            return next((p for p, d in self.devices().items() if d.get('Address') == mac), None)
+
+        def connected(self):
+            """The connected device to show: one that plays, else one with sound, else any."""
+            up = [p for p, d in self.devices().items() if d.get('Connected')]
+            return max(up, key=lambda p: (self.streaming(p), str(self.objects[p][DEVICE].get(
+                'Icon', '')).startswith('audio')), default=None)
+
+        def streaming(self, path):
+            return any(i[B + '.MediaTransport1'].get('State') == 'active'
+                       for p, i in self.objects.items()
+                       if B + '.MediaTransport1' in i and p.startswith(path + '/'))
+
+        # -- its news
+        def start(self):
+            """bluetoothd is there (again)."""
+            for path in list(self.links):
+                self.unlink(path)
+            self.registered = {}
+            self.searching = 0
+            try:
+                self.objects = {str(p): {str(i): dict(v) for i, v in o.items()} for p, o in iface(
+                    '/', 'org.freedesktop.DBus.ObjectManager').GetManagedObjects().items()}
+            except dbus.DBusException as e:
+                self.objects = {}
+                log('no BlueZ:', e.get_dbus_name())
+                return self.changed()
+            try:
+                manager = iface('/org/bluez', B + '.AgentManager1')
+                manager.RegisterAgent(agent_path, 'NoInputNoOutput')
+                manager.RequestDefaultAgent(agent_path)
+            except dbus.DBusException as e:
+                log('no agent:', e.get_dbus_name(), e.get_dbus_message())
+            self.changed()
+            self.up = {p for p, d in self.devices().items() if d.get('Connected')}   # no news
+            self.news = set()
+            for path, d in self.devices().items():
+                self.look(path, d)
+
+        def owner(self, name):
+            if name:
+                self.start()
+            else:
+                self.remember()
+                self.objects = {}
+                for path in list(self.links):
+                    self.unlink(path)
+                self.registered = {}
+                self.changed()
+
+        def added(self, path, interfaces):
+            self.objects.setdefault(str(path), {}).update(
+                {str(i): dict(v) for i, v in interfaces.items()})
+            if ADAPTER in interfaces:
+                self.come_back()
+            self.changed()
+
+        def removed(self, path, interfaces):
+            if ADAPTER in interfaces:
+                self.remember()
+            have = self.objects.get(str(path), {})
+            for i in interfaces:
+                have.pop(str(i), None)
+            if not have:
+                self.objects.pop(str(path), None)
+            self.changed()
+
+        def props(self, interface, values, gone, path=None):
+            path = str(path)
+            have = self.objects.setdefault(path, {}).setdefault(str(interface), {})
+            have.update(values)
+            for g in gone:
+                have.pop(g, None)
+            if interface == DEVICE and ('Connected' in values or 'ServicesResolved' in values):
+                self.look(path, have)
+            if interface == ADAPTER and values.get('Powered'):
+                self.come_back()
+            if interface != DEVICE or set(values) - {'RSSI', 'ManufacturerData', 'ServiceData', 'TxPower'}:
+                self.changed()
+
+        def remember(self):
+            """The chip or bluetoothd went away under a connected device."""
+            path = self.connected()
+            if path and self.objects[path][DEVICE].get('Paired'):
+                self.lost = str(self.objects[path][DEVICE]['Address'])
+                GLib.timeout_add_seconds(90, self.forget_lost, self.lost)
+
+        def forget_lost(self, mac):
+            if self.lost == mac:
+                self.lost = None
+            return False
+
+        def come_back(self):
+            if self.lost and self.powered():
+                mac, self.lost = self.lost, None
+                GLib.timeout_add_seconds(3, lambda: self.connect(mac, lambda _: None) and False)
+
+        def announce(self, path):
+            """A device has connected: said when its levels are here, or without them."""
+            if path not in self.news:
+                return False
+            if self.pairing == path:
+                return True         # not until it is ours
+            self.news.discard(path)
+            if path == self.connected() and self.objects[path][DEVICE].get('Paired'):
+                self.write()
+                self.card_until = time.monotonic() + CARD_SECONDS
+                tell('bt-connected')
+            return False
+
+        # -- earbuds that say more
+        def look(self, path, d):
+            if not d.get('Connected'):
+                self.unlink(path)
+                self.earbuds.pop(path, None)
+                self.up.discard(path)
+                self.news.discard(path)
+                return
+            if path not in self.up:
+                self.up.add(path)
+                self.news.add(path)
+                more = any(str(u) in SC_MODELS for u in d.get('UUIDs', []))
+                GLib.timeout_add_seconds(8 if more else 3, self.announce, path)
+            if not d.get('Paired') or not d.get('ServicesResolved') or path in self.links:
+                return
+            service = next((str(u) for u in d.get('UUIDs', []) if str(u) in SC_MODELS), None)
+            if service:
+                GLib.timeout_add_seconds(2, self.link, path, service, 3)
+
+        def link(self, path, service, tries):
+            d = self.devices().get(path, {})
+            if path in self.links or not d.get('Connected'):
+                return False
+
+            def failed(e):
+                log('earbuds:', e.get_dbus_name(), e.get_dbus_message())
+                if tries > 1:
+                    GLib.timeout_add_seconds(10, self.link, path, service, tries - 1)
+            try:
+                if service not in self.registered:
+                    where = dbus.ObjectPath('/ca/ztos/bluetooth/earbuds%d' % len(profiles))
+                    profiles.append(Profile(bus, where, service))
+                    iface('/org/bluez', B + '.ProfileManager1').RegisterProfile(where, service, dbus.Dictionary({
+                        'Name': 'earbuds', 'Role': 'client', 'AutoConnect': dbus.Boolean(False)}, signature='sv'))
+                    self.registered[service] = where
+                iface(path, DEVICE).ConnectProfile(service, reply_handler=lambda: None, error_handler=failed)
+            except dbus.DBusException as e:
+                failed(e)
+            return False
+
+        def linked(self, path, fd, service):
+            self.unlink(path)
+            s = socket.socket(fileno=fd)
+            s.setblocking(False)
+            rest = [b'']
+
+            def heard(_fd, why):
+                try:
+                    data = s.recv(4096) if why & GLib.IO_IN else b''
+                except BlockingIOError:
+                    return True
+                except OSError:
+                    data = b''
+                if not data:
+                    if path in self.links and self.links[path][0] is s:
+                        self.links.pop(path)
+                        self.earbuds.pop(path, None)    # (poll opens it again)
+                        self.changed()
+                    s.close()
+                    return False
+                packets, rest[0] = sc_split(rest[0] + data)
+                for command, body in packets:
+                    self.earbuds.setdefault(path, {}).update(sc_read(SC_MODELS[service], command, body))
+                if packets:
+                    self.changed()
+                    if self.earbuds[path].get('left') is not None or self.earbuds[path].get('right') is not None:
+                        self.announce(path)
+                return True
+            watch = GLib.io_add_watch(s.fileno(), GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, heard)
+            self.links[path] = (s, watch, service)
+            self.say(path, SC_STATE)
+
+        def unlink(self, path):
+            if path in self.links:
+                s, watch, _ = self.links.pop(path)
+                GLib.source_remove(watch)
+                s.close()
+
+        def say(self, path, command, body=b''):
+            try:
+                self.links[path][0].send(sc_packet(command, body))
+                return True
+            except (KeyError, OSError):
+                return False
+
+        def poll(self):
+            """The case's level is not always told: asked for now and then. Earbuds
+            that came back too quickly to be reached get their link here."""
+            for path, d in self.devices().items():
+                if path in self.links:
+                    self.say(path, SC_BATTERY)
+                elif d.get('Connected'):
+                    self.look(path, d)
+            return True
+
+        # -- what the shell reads
+        def changed(self):
+            if not self.pending:
+                self.pending = GLib.timeout_add(150, self.write)
+
+        def say_low(self, mac, name, levels, charging):
+            if time.monotonic() < self.card_until or self.connected() in self.news:
+                return              # its banner shows them now; asked again soon
+            said = low_news(self.low.setdefault(mac, set()), levels, charging)
+            if said:
+                tell('notify Bluetooth|%s|%s' % (said, name.replace('|', ' ')))
+
+        def write(self):
+            if self.pending:
+                GLib.source_remove(self.pending)
+            self.pending = 0
+            path = self.connected()
+            d = self.objects[path][DEVICE] if path else {}
+            e = self.earbuds.get(path, {})
+            name = str(d.get('Alias', '')).replace('\n', ' ')
+            battery = self.objects.get(path, {}).get(B + '.Battery1', {}).get('Percentage')
+            sides = [e[k] for k in ('left', 'right') if e.get(k) is not None]
+            if battery is None and sides:
+                battery = min(sides)
+            playing = bool(path and self.streaming(path))
+
+            def show(v):
+                return '' if v is None else str(int(v))
+            text = ''.join('%s=%s\n' % kv for kv in (
+                ('on', int(self.powered())), ('connected', name), ('battery', show(battery)),
+                ('streaming', int(playing)), ('mac', d.get('Address', '')),
+                ('left', show(e.get('left'))), ('right', show(e.get('right'))),
+                ('case', show(e.get('case'))), ('charging', e.get('charging', '')),
+                ('mode', sc_mode_name(e.get('modes'))), ('taps', e.get('taps', '')),
+                ('audio', int(str(d.get('Icon', '')).startswith('audio')))))
+            if text != self.written:
+                put(STATE, text)
+                self.written = text
+            if path:
+                self.say_low(str(d.get('Address', '')), name,
+                             {k: e.get(k) for k in ('left', 'right')} if sides else {'battery': battery},
+                             e.get('charging', ''))
+            if name:
+                if sides:
+                    level = 'left %s  right %s' % tuple(
+                        '-' if e.get(k) is None else '%d%%' % e[k] for k in ('left', 'right'))
+                else:
+                    level = 'connected' if battery is None else 'battery %d%%' % battery
+                live('Bluetooth', [name, level] + (['playing'] if playing else []))
+            elif os.path.exists(DEMOLOOP):
+                live('Settings', ['Display and sound', 'Accounts and apps', 'Personalize your phone'])
+            else:
+                live(None, None)
+            return False
+
+        # -- what Settings asks
+        def list(self):
+            lines = ['yes' if self.powered() else 'no', '@devices']
+            for d in self.devices().values():
+                mac = str(d.get('Address', ''))
+                name = str(d.get('Alias', '')) or mac
+                lines.append('|'.join((mac, re.sub(r'[|\n]', ' ', name),
+                                       'yes' if d.get('Paired') else 'no',
+                                       'yes' if d.get('Connected') else 'no', str(d.get('Icon', '')))))
+            return '\n'.join(lines) + '\n'
+
+        def search(self, force, done):
+            if not self.powered():
+                return done('error: off')
+            if self.searching or self.pairing:
+                return done('ok')
+            path = self.connected()
+            if path and (not force or self.streaming(path)):
+                return done('error: in use')
+            try:
+                iface(self.adapter(), ADAPTER).StartDiscovery()
+            except dbus.DBusException as e:
+                return done('error: ' + str(e.get_dbus_message()))
+            self.searching = GLib.timeout_add_seconds(SEARCH_SECONDS, self.search_over)
+            done('ok')
+
+        def search_over(self):
+            if self.searching:
+                GLib.source_remove(self.searching)
+                self.searching = 0
+                try:
+                    iface(self.adapter(), ADAPTER).StopDiscovery()
+                except (dbus.DBusException, TypeError):
+                    pass
+            return False
+
+        def connect(self, mac, done):
+            path = self.find(mac)
+            if not path:
+                return done('error: not found')
+            self.search_over()
+            iface(path, DEVICE).Connect(
+                reply_handler=lambda: done('ok'), timeout=40,
+                error_handler=lambda e: done('error: ' + str(e.get_dbus_message())))
+
+        def pair(self, mac, done):
+            path = self.find(mac)
+            if not path:
+                return done('error: not found')
+            if self.pairing:
+                return done('error: already pairing')
+            self.search_over()
+            self.pairing = path
+
+            def paired():
+                self.pairing = None
+                try:
+                    dbus.Interface(bus.get_object(B, path, introspect=False), dbus.PROPERTIES_IFACE).Set(
+                        DEVICE, 'Trusted', dbus.Boolean(True))
+                except dbus.DBusException as e:
+                    log('trust:', e.get_dbus_name())
+                GLib.timeout_add(1500, lambda: self.connect(mac, done) and False)
+
+            def failed(e):
+                self.pairing = None
+                if e.get_dbus_name() == 'org.bluez.Error.AlreadyExists':
+                    return self.connect(mac, done)
+                done('error: ' + str(e.get_dbus_message()))
+            iface(path, DEVICE).Pair(reply_handler=paired, error_handler=failed, timeout=45)
+
+        def mode(self, name, done):
+            path = self.connected()
+            modes = self.earbuds.get(path, {}).get('modes')
+            if not modes or name not in SC_MODE_NAMES:
+                return done('error: not available')
+            new = bytes([SC_MODE_NAMES.index(name)]) + bytes(modes[1:])
+            if not self.say(path, SC_SET_MODES, new):
+                return done('error: not connected')
+            GLib.timeout_add(700, lambda: self.say(path, SC_STATE) and False)  # what they made of it
+            done('ok')
+
+        def taps(self, name, done):
+            path = self.connected()
+            if name not in SC_TAPS or 'taps' not in self.earbuds.get(path, {}):
+                return done('error: not available')
+            for side, does in enumerate(SC_TAPS[name]):
+                if not self.say(path, SC_SET_TAP, bytes([side, SC_TRIPLE, does])):
+                    return done('error: not connected')
+            GLib.timeout_add(700, lambda: self.say(path, SC_STATE) and False)
+            done('ok')
+
+        def command(self, line, done):
+            word, _, rest = line.strip().partition(' ')
+            if word == 'list':
+                done(self.list())
+            elif word == 'search':
+                self.search(rest == 'force', done)
+            elif word in ('pair', 'connect') and MAC.match(rest):
+                getattr(self, word)(rest, done)
+            elif word == 'mode':
+                self.mode(rest, done)
+            elif word == 'taps':
+                self.taps(rest, done)
+            else:
+                done('error: what?')
+
+    class Agent(dbus.service.Object):
+        """Says yes to the device Settings is pairing, and to no other."""
+        def ours(self, device):
+            if str(device) != bt.pairing:
+                raise Rejected('not asked for')
+
+        @dbus.service.method(B + '.Agent1', in_signature='o')
+        def RequestAuthorization(self, device):
+            self.ours(device)
+
+        @dbus.service.method(B + '.Agent1', in_signature='ou')
+        def RequestConfirmation(self, device, passkey):
+            self.ours(device)
+
+        @dbus.service.method(B + '.Agent1', in_signature='os')
+        def AuthorizeService(self, device, uuid):
+            if not bt.devices().get(str(device), {}).get('Paired'):
+                self.ours(device)
+
+        @dbus.service.method(B + '.Agent1')
+        def Cancel(self):
+            pass
+
+        @dbus.service.method(B + '.Agent1')
+        def Release(self):
+            pass
+
+    class Profile(dbus.service.Object):
+        def __init__(self, bus, path, service):
+            super().__init__(bus, path)
+            self.service = service
+
+        @dbus.service.method(B + '.Profile1', in_signature='oha{sv}')
+        def NewConnection(self, device, fd, properties):
+            bt.linked(str(device), fd.take(), self.service)
+
+        @dbus.service.method(B + '.Profile1', in_signature='o')
+        def RequestDisconnection(self, device):
+            bt.unlink(str(device))
+
+        @dbus.service.method(B + '.Profile1')
+        def Release(self):
+            pass
+
+    def put(path, text):
+        with open(path + '.new', 'w') as f:
+            f.write(text)
+        os.replace(path + '.new', path)
+
+    def tell(line):
+        """A line to the shell, if it listens."""
+        try:
+            fd = os.open(SHELL, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return
+        try:
+            os.write(fd, line.encode() + b'\n')
+        except OSError:
+            pass
+        os.close(fd)
+
+    shown = [None]
+
+    def live(title, lines):
+        path = LIVE + '/ztsettings'
+        text = None if title is None else 'title=%s\n%scount=0\n' % (
+            title, ''.join('line=%s\n' % line for line in lines))
+        if text == shown[0]:
+            return
+        shown[0] = text
+        if text is None:
+            if os.path.exists(path):
+                os.unlink(path)
+        else:
+            os.makedirs(LIVE, exist_ok=True)
+            put(path, text)
+
+    def client(server, _why):
+        conn, _ = server.accept()
+        conn.setblocking(False)
+
+        def said(_fd, _why):
+            try:
+                line = conn.recv(256).decode(errors='replace')
+            except OSError:
+                line = ''
+
+            def done(answer):
+                try:
+                    conn.sendall(answer.rstrip('\n').encode() + b'\n')
+                except OSError:
+                    pass
+                conn.close()
+            if line:
+                bt.command(line, done)
+            else:
+                conn.close()
+            return False
+        GLib.io_add_watch(conn.fileno(), GLib.IO_IN | GLib.IO_HUP, said)
+        return True
+
+    bt = Bluetooth()
+    profiles = []
+    agent_path = dbus.ObjectPath('/ca/ztos/bluetooth/agent')
+    agent = Agent(bus, agent_path)      # noqa: F841 (kept alive)
+    bus.add_signal_receiver(bt.added, 'InterfacesAdded', 'org.freedesktop.DBus.ObjectManager', B)
+    bus.add_signal_receiver(bt.removed, 'InterfacesRemoved', 'org.freedesktop.DBus.ObjectManager', B)
+    bus.add_signal_receiver(bt.props, 'PropertiesChanged', dbus.PROPERTIES_IFACE, B, path_keyword='path')
+    bt.objects = {}
+    bus.watch_name_owner(B, bt.owner)   # calls at once with the present owner
+
+    if os.path.exists(SOCK):
+        os.unlink(SOCK)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(SOCK)
+    os.chmod(SOCK, 0o600)
+    server.listen(8)
+    GLib.io_add_watch(server, GLib.IO_IN, client)
+    GLib.timeout_add_seconds(60, bt.poll)
+    GLib.timeout_add_seconds(5, lambda: bt.write() or True)     # (the demo loop's marker)
+    GLib.MainLoop().run()
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 1:
+        sys.exit(ask(sys.argv[1:]))
+    serve()

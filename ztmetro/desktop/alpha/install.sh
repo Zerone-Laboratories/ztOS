@@ -36,7 +36,8 @@ SHARE=/usr/local/share/ztmetro-alpha
 # what the shell and its apps link against or call
 PKGS="wlroots0.20 wayland libinput libxkbcommon xkeyboard-config mesa cairo pango librsvg
 pixman gdk-pixbuf2 libdrm libpulse polkit json-c systemd-libs gnome-keyring libsecret
-playerctl brightnessctl wl-clipboard networkmanager bluez-utils iio-sensor-proxy foot
+playerctl brightnessctl wl-clipboard networkmanager bluez-utils python-dbus python-gobject
+iio-sensor-proxy foot
 noto-fonts noto-fonts-emoji ttf-dejavu libjxl curl"
 
 say() { printf '\033[1m:: %s\033[0m\n' "$*"; }

@@ -17,6 +17,18 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
 ## Unreleased
 
 ### Added
+- Bluetooth: Settings shows the battery of each earbud and of the case, and switches the
+  noise control, on the soundcore Liberty 4 NC. Pairings are kept, and the phone does not
+  search by itself while a device is connected.
+- **Earbuds in the shell.** The volume banner shows the charge of the earbuds in
+  use, or of a connected headset while another output plays; its output row opens to
+  left, right and case, noise control, and the other outputs to play on (it used to
+  step to the next one). A banner shows the levels
+  when a device connects, over the lock screen too, and one notice per charge says
+  that a side is at 20 %. Settings > Bluetooth has a page per device.
+- **Taps on earbuds and headset buttons** play, pause and skip: the shell takes the
+  media keys and starts BlueZ's `mpris-proxy`. For the soundcore Liberty 4 NC, a
+  switch on its page makes three taps change the volume.
 - ztMETRO ALPHA Desktop Release (`ztmetro-desktop-alpha-1`): the shell with
   Desktop Mode as a session on x86-64 Arch Linux, installed with
   `curl -fsSL https://ztos.online/desktop/install.sh | sh` (`--uninstall` takes
@@ -38,6 +50,9 @@ Phone details are for the Galaxy S9 (starlte) unless an entry says otherwise.
 - While the screen turns, each bar's blur is renewed every fourth frame (#24).
 
 ### Fixed
+- The volume banner no longer offers the sound engine ("ztOS Sound") as an output: it
+  names what the engine plays into, and choosing another moves the engine there. A jack
+  with nothing in it is left out. The engine follows headphones as they come and go.
 - The 0.2.2 and 0.2.3 images still called themselves 0.2.0-BETA-1 in `os-release`
   and GSI 0.2.1 in ztOSIAL.
 - Settings > about showed fixed text ("SM-G960N starlte", "wlroots 0.20") whatever
