@@ -20,7 +20,7 @@ endif
 
 all: auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps settings/ztsettings devtest/zrndevtest devices/ztdevices perfd/zrnperfd touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd \
 	coru/ztoscoru notifyd/ztnotifyd phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles splash/ztos-splash \
-	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial \
+	store/ztstore power/ztpower camera/ztcamera sound/ztsound osial/ztosial alarms/ztalarms alarms/ztalarmsd \
 	passcoded/zrn-passcoded passcoded/zrn-passcode keyring/zrn-keyring
 
 sounds/ztos-sounds: sounds/ztos-sounds.c
@@ -119,6 +119,13 @@ osial/ztosial: osial/ztosial.c $(CORE_DEPS)
 # Power Management: battery fuel gauge, sleep diagnostics, wake history
 power/ztpower: power/ztpower.c $(CORE_DEPS)
 	$(APP_BUILD) -o $@ power/ztpower.c $(CORE) $(APP_LIBS)
+
+# Alarms: WP 8.1 Alarms app and background scheduler daemon
+alarms/ztalarms: alarms/ztalarms.c alarms/ztalarms_store.h $(CORE_DEPS)
+	$(APP_BUILD) -o $@ alarms/ztalarms.c $(CORE) $(APP_LIBS) -lpthread
+
+alarms/ztalarmsd: alarms/ztalarmsd.c alarms/ztalarms_store.h
+	$(CC) $(CFLAGS) $(WARN) -o $@ alarms/ztalarmsd.c -lm
 
 perfd/zrnperfd: perfd/zrnperfd.c perfd/tickle.c perfd/tickle.h background-apps.h ztos-user.h perfd/iblog.c perfd/iblog.h perfd/ibnet.c perfd/ibnet.h perfd/perfial.c perfd/perfial.h
 	$(CC) $(CFLAGS) $(WARN) -o $@ perfd/zrnperfd.c perfd/tickle.c perfd/iblog.c perfd/ibnet.c perfd/perfial.c -lm
@@ -269,6 +276,12 @@ install: check-arch
 	install -Dm644 osial/ztosial.svg /usr/local/share/icons/hicolor/scalable/apps/ztosial.svg
 	install -Dm644 power/ztpower.desktop /usr/local/share/applications/ztpower.desktop
 	install -Dm644 power/ztpower.svg /usr/local/share/icons/hicolor/scalable/apps/ztpower.svg
+	install -Dm755 alarms/ztalarms /usr/local/bin/ztalarms
+	install -Dm755 alarms/ztalarmsd /usr/local/bin/ztalarmsd
+	install -Dm644 alarms/ztalarms.desktop /usr/local/share/applications/ztalarms.desktop
+	install -Dm644 alarms/ztalarms.svg /usr/local/share/icons/hicolor/scalable/apps/ztalarms.svg
+	install -Dm644 alarms/ztalarmsd.service /usr/lib/systemd/user/ztalarmsd.service
+	install -Dm644 alarms/90-ztos-rtc-wake.rules /etc/udev/rules.d/90-ztos-rtc-wake.rules
 	install -Dm755 camera/ztcamera /usr/local/bin/ztcamera
 	install -Dm644 camera/ztcamera.desktop /usr/local/share/applications/ztcamera.desktop
 	install -Dm644 camera/ztcamera.svg /usr/local/share/icons/hicolor/scalable/apps/ztcamera.svg
@@ -327,7 +340,7 @@ install-desktop: $(DESKTOP)
 
 clean:
 	rm -f sound/ztsound osial/ztosial auth/ztos-polkit-agent sounds/ztos-sounds ztmetro apps/ztapps xdg-shell-protocol.h settings/ztsettings devtest/zrndevtest devices/ztdevices power/ztpower perfd/zrnperfd passcoded/zrn-passcoded passcoded/zrn-passcode touchkeyd/ztos-touchkeyd sensord/ztoscsf-sensord modemd/ztoscorenetworkingd coru/ztoscoru notifyd/ztnotifyd splash/ztos-splash \
-		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera core/viewporter-protocol.c core/viewporter-client-protocol.h \
+		phone/ztphone messages/ztmessages contacts/ztcontacts files/ztfiles store/ztstore camera/ztcamera alarms/ztalarms alarms/ztalarmsd core/viewporter-protocol.c core/viewporter-client-protocol.h \
 		core/xdg-shell-client-protocol.h core/xdg-shell-protocol.c
 
 # Uses a private Wayland seat; does not touch the running compositor or display.

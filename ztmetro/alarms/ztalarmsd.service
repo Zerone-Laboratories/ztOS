@@ -1,0 +1,12 @@
+[Unit]
+Description=ztOS WP 8.1 Alarm Scheduler Daemon
+After=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ztalarmsd
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

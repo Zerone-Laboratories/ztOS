@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <!-- WP 8.1 twin-bell alarm clock glyph -->
+  <path d="M12 20 A10 10 0 0 1 25 11 L12 20 Z" fill="#FFFFFF"/>
+  <path d="M52 20 A10 10 0 0 0 39 11 L52 20 Z" fill="#FFFFFF"/>
+  <circle cx="32" cy="34" r="18" stroke="#FFFFFF" stroke-width="4.5" fill="none"/>
+  <path d="M32 23 L32 34 L41 34" stroke="#FFFFFF" stroke-width="4.5" stroke-linecap="square" stroke-linejoin="miter" fill="none"/>
+</svg>
