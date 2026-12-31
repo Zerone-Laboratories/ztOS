@@ -130,7 +130,7 @@ ztOS is a generic system image (GSI) plus a device layer per phone, meeting
 at ztOSIAL (`design/ztOSIAL.md`). Every build is the GSI's part first, then
 the target's layer from `devices/<dir>/` (`layer.sh`, `vendor/ztos/manifest.toml`,
 `overlay/`, `packages.txt`): `starlte` takes `devices/samsung-starlte`, `qemu`
-takes `devices/qemu-virt`.
+takes `devices/qemu-virt`, `d2s` takes `devices/samsung-d2s`.
 
 ```
 installer/ztos build --target gsi   build/ztos/gsi/ztos-gsi-<version>-aarch64.tar.zst (+ .sha256)

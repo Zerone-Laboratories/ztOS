@@ -1,0 +1,42 @@
+# ztOSIAL manifest: Samsung Galaxy Note 10+ (SM-N975F, d2s), Exynos 9825.
+# An early port: no panel backlight control (ztMETRO dims in software), modem, microphone or motion sensors yet.
+
+[device]
+codename = "samsung-d2s"
+name = "Samsung Galaxy Note 10+"
+form_factor = "phone"
+scale = 4.0
+
+[gsi]
+min = "0.2.0"
+
+[ial.Power1]
+backend = "generic"
+# read only (kernel/gauge); no charger node: its settings are the bootloader's (kernel/charge)
+battery = "/sys/class/power_supply/max170xx_battery"
+current_sign = 1
+current_node = "/sys/class/power_supply/max170xx_battery/current_now"
+
+[ial.Perf1]
+backend = "generic"
+# no core is taken offline and no clock is set: see kernel/exynos9825-d2s.dts
+hotplug = false
+keep_online = [0, 1, 2, 3, 4, 5, 6, 7]
+thermal_unit = "millicelsius"
+
+[ial.Haptics1]
+backend = "none"
+
+[ial.Lights1]
+backend = "none"
+
+[ial.Modem1]
+backend = "none"
+
+[ial.CallAudio1]
+backend = "none"
+
+[android]
+binder = "binderfs"
+gralloc = "gbm"
+memory_budget_mb = 1024

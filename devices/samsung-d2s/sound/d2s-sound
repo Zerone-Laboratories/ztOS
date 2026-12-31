@@ -1,0 +1,121 @@
+#!/bin/sh
+# The Note 10+'s speakers, with a safety catch like d2s-wifi's.
+#
+#   d2s-sound start     load it | stop: an orderly shutdown
+#   d2s-sound watch     a while later: still running, so it is good
+#   d2s-sound on|off    try it again at the next start | never load it
+#   d2s-sound status
+#
+# Two CS35L40 amplifiers, each with Samsung's protection firmware: that stays on
+# the phone, the first start copies it from VENDOR, which is only read. $CAL has
+# this phone's own calibration (Samsung keeps it in SEC_EFS/cirrus), one line a
+# speaker: Bottom|Receiver, resistance (rdc_cal_r|rdc_cal), temperature (temp_cal).
+#
+# The volume limit is the driver's vol_factor, -18 dB: with it no app gets more
+# than about 0.15 W into a speaker. The bottom one's temperature reading is not
+# proven yet, so do not raise it.
+S=${D2S_SOUND_STATE:-/var/lib/d2s-sound}
+MODS=${D2S_SOUND_MODS:-/usr/local/lib/d2s-sound/$(uname -r)}
+FW=${D2S_SOUND_FW:-/lib/firmware/cirrus}/cs35l41-dsp1-spk-prot-samsung-d2s
+CAL=${D2S_SOUND_CAL:-/etc/ztos/d2s-speaker-cal}
+INSMOD=${D2S_SOUND_INSMOD:-insmod}
+AMIXER=${D2S_SOUND_AMIXER:-amixer}
+WAIT=${D2S_SOUND_WAIT:-40}
+CARD=Note10Plus
+
+say() { echo "d2s-sound: $*"; }
+turn_off() {
+	say "$1: off (sudo d2s-sound on: try again)"
+	echo "$1" > "$S/off"
+	rm -f "$S/trying"
+	sync
+}
+
+firmware() {
+	[ ! -s "$FW-receiver.bin" ] || return 0
+	dev=$(findfs PARTLABEL=vendor) || return 1
+	m=/run/d2s-vendor-sound
+	mkdir -p "$m" "${FW%/*}"
+	mount -t ext4 -o ro,noload "$dev" "$m" || return 1
+	v=$m/firmware/cs35l40
+	ok=0
+	# the last one is what says that all of it is there
+	cp "$v-bot-dsp1-spk-prot.wmfw" "$FW-bottom.wmfw" && cp "$v-bot-dsp1-spk-prot.bin" "$FW-bottom.bin" &&
+		cp "$v-rcv-dsp1-spk-prot.wmfw" "$FW-receiver.wmfw" && cp "$v-rcv-dsp1-spk-prot.bin" "$FW-receiver.bin" || ok=1
+	umount "$m"
+	return $ok
+}
+
+bad=0
+set_() { "$AMIXER" -q -c "$CARD" cset "name=$1" "$2" || { say "not set: $1"; bad=1; }; }
+
+kept() { "$AMIXER" -c "$CARD" cget "name=$1" | grep -q ": values=$2\$" || { say "changed: $1"; bad=1; }; }
+
+controls() {
+	# the calibration first: the firmware takes it only when it starts
+	while read -r who ohm temp _; do
+		case $who in Bottom|Receiver) ;; *) continue ;; esac
+		set_ "$who Calibration Resistance" "$ohm"
+		set_ "$who Calibration Ambient" "$temp"
+	done < "$CAL"
+	# the earpiece is much louder than the bottom speaker at the same gain
+	set_ "Bottom Analog PCM Volume" 17
+	set_ "Receiver Analog PCM Volume" 9
+	for a in Bottom Receiver; do
+		set_ "$a DSP1 Firmware" Protection
+		set_ "$a DSP RX1 Source" ASPRX1
+		set_ "$a DSP RX2 Source" ASPRX1
+		set_ "$a PCM Soft Ramp" .5ms
+		set_ "$a PCM Source" DSP
+		set_ "$a DSP1 Preload Switch" on
+	done
+}
+
+mkdir -p "$S"
+case ${1:-status} in
+start)
+	if [ -e "$S/off" ]; then say "off: $(cat "$S/off")"; exit 0; fi
+	if [ -e "$S/trying" ]; then turn_off "the last start with it did not finish"; exit 0; fi
+	if [ ! -d "$MODS" ]; then say "no driver for this kernel"; exit 0; fi
+	if [ ! -s "$CAL" ]; then say "no speaker calibration ($CAL)"; exit 0; fi
+	firmware || { say "no speaker firmware on this phone"; exit 0; }
+	echo 1 > "$S/trying"
+	sync
+	# the last one makes the card
+	for m in cs_dsp snd-soc-wm-adsp snd-soc-cs35l41-lib snd-soc-cs35l41 snd-soc-cs35l41-i2c \
+		s10-abox-session snd-soc-s10-abox; do
+		timeout 20 "$INSMOD" "$MODS/$m.ko" || { turn_off "$m does not load"; exit 0; }
+	done
+	i=0
+	until "$AMIXER" -c "$CARD" controls 2>/dev/null | grep -q "Receiver Calibration"; do
+		i=$((i + 1))
+		[ "$i" -lt 50 ] || { turn_off "no sound card"; exit 0; }
+		sleep 0.1
+	done
+	# udev's rule for a new card has alsactl set it up: after that, or it
+	# overwrites these (alsa-restore.service would do it again: masked)
+	c=$(readlink "/proc/asound/$CARD")
+	udevadm wait --timeout=5 "/dev/snd/controlC${c#card}" || say "udev is slow"
+	controls
+	kept "Bottom Analog PCM Volume" 17
+	kept "Receiver Analog PCM Volume" 9
+	[ "$bad" = 0 ] || { turn_off "the speakers' settings do not take"; exit 0; }
+	say "loaded"
+	;;
+watch)
+	[ -e "$S/trying" ] || exit 0
+	sleep "$WAIT"
+	rm -f "$S/trying"
+	sync
+	say "good"
+	;;
+stop) rm -f "$S/trying"; sync ;;
+on) rm -f "$S/off" "$S/trying"; sync; say "tried at the next start" ;;
+off) turn_off "switched off by hand"; say "from the next start" ;;
+status)
+	if [ -e "/proc/asound/$CARD" ]; then say "loaded"; else say "not loaded"; fi
+	[ ! -e "$S/off" ] || say "off: $(cat "$S/off")"
+	[ ! -e "$S/trying" ] || say "on trial"
+	;;
+*) sed -n '2,8p' "$0"; exit 2 ;;
+esac

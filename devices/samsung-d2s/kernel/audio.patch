@@ -1,0 +1,237 @@
+--- a/sound/soc/samsung/Kconfig
++++ b/sound/soc/samsung/Kconfig
+@@ -149,7 +149,7 @@
+ 	  Say Y if you want to add support for SoC audio on the Midas boards.
+ 
+ config SND_SOC_S10_ABOX_SESSION
+-	bool "Galaxy S10 ABOX bring-up session (AUD domain held)"
++	tristate "Galaxy S10 ABOX bring-up session (AUD domain held)"
+ 	depends on (ARCH_EXYNOS && ARM64) || COMPILE_TEST
+ 	depends on OF && PM && PM_GENERIC_DOMAINS && MFD_SYSCON
+ 	help
+--- a/sound/soc/samsung/s10-abox-session.c
++++ b/sound/soc/samsung/s10-abox-session.c
+@@ -110,6 +110,11 @@
+ 	int i, ret;
+ 
+ 	val = readl(a->cmu + CMU_PLL_CON0);
++	/* the dividers are the S10's: say what this phone had before them */
++	dev_info(a->dev, "found PLL_AUD0 CON0=%#x CON3=%#x\n", val, readl(a->cmu + CMU_PLL_CON3));
++	for (i = 0; i < ARRAY_SIZE(s10_aud_boot); i++)
++		dev_info(a->dev, "found divider %#x = %#x, wanted %#x\n", s10_aud_boot[i].off,
++			 readl(a->cmu + s10_aud_boot[i].off), s10_aud_boot[i].val);
+ 	if (!(val & CMU_PLL_ENABLE)) {
+ 		writel(0x96, a->cmu + CMU_PLL_LOCKTIME);
+ 		writel(0x5eff, a->cmu + CMU_PLL_CON3);
+@@ -356,7 +361,8 @@
+ 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "cmu");
+ 	if (!res || res->start != 0x18c00000 ||
+ 	    (!of_machine_is_compatible("samsung,beyond1lte") &&
+-	     !of_machine_is_compatible("samsung,beyond2lte")))
++	     !of_machine_is_compatible("samsung,beyond2lte") &&
++	     !of_machine_is_compatible("samsung,d2s")))
+ 		return -ENODEV;
+ 	pd = of_parse_phandle(dev->of_node, "power-domains", 0);
+ 	if (!pd)
+@@ -400,6 +406,12 @@
+ 	if (ret < 0)
+ 		return ret;	/* nothing is powered; leave clk enabled, module stays */
+ 	s10_pmu_dump(a, "after power-on");
++	/*
++	 * On the Note 10+ the domain is not touched at boot, only from here on:
++	 * now that it is on, it must stay on (see s10_abox_prepare()).
++	 */
++	if (of_machine_is_compatible("samsung,d2s"))
++		pd_to_genpd(dev->pm_domain)->flags |= GENPD_FLAG_ALWAYS_ON;
+ 	ret = regmap_read(a->pmu, PMU_PAD_NORMAL_AUD, &pad);
+ 	if (!ret && !(pad & PMU_PAD_NORMAL_BIT))
+ 		ret = regmap_update_bits(a->pmu, PMU_PAD_NORMAL_AUD, PMU_PAD_NORMAL_BIT,
+--- a/sound/soc/samsung/snd-soc-s10-abox.c
++++ b/sound/soc/samsung/snd-soc-s10-abox.c
+@@ -394,7 +394,8 @@
+ 	int ret, i;
+ 
+ 	if (!of_machine_is_compatible("samsung,beyond1lte") &&
+-	    !of_machine_is_compatible("samsung,beyond2lte"))
++	    !of_machine_is_compatible("samsung,beyond2lte") &&
++	    !of_machine_is_compatible("samsung,d2s"))
+ 		return -ENODEV;
+ 	if (!smp_load_acquire(&s10_abox_session_ready))
+ 		return dev_err_probe(dev, -EPROBE_DEFER, "ABOX session not ready\n");
+@@ -447,7 +448,7 @@
+ 	a->link.dai_fmt = SND_SOC_DAIFMT_DSP_A | SND_SOC_DAIFMT_IB_NF | SND_SOC_DAIFMT_CBC_CFC;
+ 	a->link.ops = &s10_link_ops;
+ 	a->link.playback_only = 1;
+-	a->card.name = "S10";
++	a->card.name = of_machine_is_compatible("samsung,d2s") ? "Note10Plus" : "S10";
+ 	a->card.driver_name = "s10-abox";
+ 	a->card.owner = THIS_MODULE;
+ 	a->card.dev = dev;
+--- a/drivers/firmware/cirrus/cs_dsp.c
++++ b/drivers/firmware/cirrus/cs_dsp.c
+@@ -1520,6 +1520,28 @@
+ 	}
+ }
+ 
++/*
++ * The Exynos I2C controller gives one message 100 ms, and at 400 kHz a 6144 byte
++ * block of the CS35L40's protection firmware takes 140. So in pieces, of whole
++ * packed words (12 bytes).
++ */
++#define CS_DSP_WRITE_MAX 1536
++
++static int cs_dsp_write_block(struct regmap *regmap, unsigned int reg,
++			      const void *buf, size_t len)
++{
++	size_t n;
++	int ret;
++
++	for (; len; reg += n, buf += n, len -= n) {
++		n = min_t(size_t, len, CS_DSP_WRITE_MAX);
++		ret = regmap_raw_write(regmap, reg, buf, n);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
+ static int cs_dsp_load(struct cs_dsp *dsp, const struct firmware *firmware,
+ 		       const char *file)
+ {
+@@ -1671,7 +1693,7 @@
+ 			}
+ 
+ 			memcpy(buf, region->data, region_len);
+-			ret = regmap_raw_write(regmap, reg, buf, region_len);
++			ret = cs_dsp_write_block(regmap, reg, buf, region_len);
+ 			if (ret != 0) {
+ 				cs_dsp_err(dsp,
+ 					   "%s.%d: Failed to write %zu bytes at %d in %s: %d\n",
+@@ -2401,7 +2423,7 @@
+ 
+ 			cs_dsp_dbg(dsp, "%s.%d: Writing %zu bytes at %x\n",
+ 				   file, blocks, region_len, reg);
+-			ret = regmap_raw_write(regmap, reg, buf, region_len);
++			ret = cs_dsp_write_block(regmap, reg, buf, region_len);
+ 			if (ret != 0) {
+ 				cs_dsp_err(dsp,
+ 					   "%s.%d: Failed to write to %x in %s: %d\n",
+--- a/sound/soc/codecs/cs35l41.h
++++ b/sound/soc/codecs/cs35l41.h
+@@ -33,6 +33,8 @@
+ 	int irq;
+ 	/* GPIO for /RST */
+ 	struct gpio_desc *reset_gpio;
++	/* speaker calibration from the factory: resistance, temperature (C) */
++	unsigned int cal_r, cal_ambient;
+ };
+ 
+ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *hw_cfg);
+--- a/sound/soc/codecs/cs35l41.c
++++ b/sound/soc/codecs/cs35l41.c
+@@ -210,6 +210,75 @@
+ 	}
+ }
+ 
++/*
++ * The protection firmware reads the speaker's factory calibration once, when it
++ * starts. Set through its own controls (which only work while it runs) it is
++ * dropped. So: written after the firmware is loaded, before it runs.
++ */
++static int cs35l41_write_calibration(struct cs35l41_private *cs35l41)
++{
++	struct cs_dsp *dsp = &cs35l41->dsp.cs_dsp;
++	const struct { const char *name; u32 val; } cal[] = {
++		{ "CAL_AMBIENT", cs35l41->cal_ambient },
++		{ "CAL_R", cs35l41->cal_r },
++		{ "CAL_STATUS", 1 },
++		{ "CAL_CHECKSUM", cs35l41->cal_r + 1 },
++	};
++	int i, ret = 0;
++
++	if (!cs35l41->cal_r)
++		return 0;
++
++	flush_work(&cs35l41->dsp.boot_work);
++
++	mutex_lock(&dsp->pwr_lock);
++	if (!dsp->booted || dsp->running) {
++		mutex_unlock(&dsp->pwr_lock);
++		return -EBUSY;
++	}
++	dsp->running = true;	/* or the write is refused; under the lock */
++	for (i = 0; i < ARRAY_SIZE(cal) && ret >= 0; i++) {
++		__be32 val = cpu_to_be32(cal[i].val);
++
++		ret = cs_dsp_coeff_write_ctrl(cs_dsp_get_ctl(dsp, cal[i].name, WMFW_ADSP2_XM, 0xcd),
++					      0, &val, sizeof(val));
++	}
++	dsp->running = false;
++	mutex_unlock(&dsp->pwr_lock);
++
++	if (ret < 0)
++		dev_err(cs35l41->dev, "Failed to set %s: %d\n", cal[i - 1].name, ret);
++	else
++		dev_info(cs35l41->dev, "Speaker calibration set\n");
++	return ret < 0 ? ret : 0;
++}
++
++static int cs35l41_cal_get(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
++{
++	struct cs35l41_private *cs35l41 =
++		snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
++	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
++
++	ucontrol->value.integer.value[0] = mc->reg ? cs35l41->cal_ambient : cs35l41->cal_r;
++	return 0;
++}
++
++static int cs35l41_cal_put(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
++{
++	struct cs35l41_private *cs35l41 =
++		snd_soc_component_get_drvdata(snd_kcontrol_chip(kcontrol));
++	struct soc_mixer_control *mc = (struct soc_mixer_control *)kcontrol->private_value;
++	unsigned int *to = mc->reg ? &cs35l41->cal_ambient : &cs35l41->cal_r;
++	long val = ucontrol->value.integer.value[0];
++
++	if (val < 0 || val > mc->max)
++		return -EINVAL;
++	if (*to == val)
++		return 0;
++	*to = val;
++	return 1;
++}
++
+ static int cs35l41_dsp_audio_ev(struct snd_soc_dapm_widget *w,
+ 				struct snd_kcontrol *kcontrol, int event)
+ {
+@@ -220,8 +289,12 @@
+ 
+ 	switch (event) {
+ 	case SND_SOC_DAPM_POST_PMU:
+-		if (!cs35l41->dsp.cs_dsp.running)
++		if (!cs35l41->dsp.cs_dsp.running) {
++			ret = cs35l41_write_calibration(cs35l41);
++			if (ret)
++				return ret;
+ 			return wm_adsp_event(w, kcontrol, event);
++		}
+ 
+ 		ret = regmap_read(cs35l41->regmap, CS35L41_DSP_MBOX_2, &fw_status);
+ 		if (ret < 0) {
+@@ -332,6 +405,10 @@
+ 	SOC_SINGLE_TLV("Analog PCM Volume", CS35L41_AMP_GAIN_CTRL, 5, 0x14, 0,
+ 		       amp_gain_tlv),
+ 	SOC_ENUM("PCM Soft Ramp", pcm_sft_ramp),
++	SOC_SINGLE_EXT("Calibration Resistance", 0, 0, 65534, 0,
++		       cs35l41_cal_get, cs35l41_cal_put),
++	SOC_SINGLE_EXT("Calibration Ambient", 1, 0, 60, 0,
++		       cs35l41_cal_get, cs35l41_cal_put),
+ 	SOC_SINGLE("HW Noise Gate Enable", CS35L41_NG_CFG, 8, 63, 0),
+ 	SOC_SINGLE("HW Noise Gate Delay", CS35L41_NG_CFG, 4, 7, 0),
+ 	SOC_SINGLE("HW Noise Gate Threshold", CS35L41_NG_CFG, 0, 7, 0),
+@@ -1496,3 +1573,4 @@
+ MODULE_DESCRIPTION("ASoC CS35L41 driver");
+ MODULE_AUTHOR("David Rhodes, Cirrus Logic Inc, <david.rhodes@cirrus.com>");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("FW_CS_DSP");

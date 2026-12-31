@@ -1,0 +1,9 @@
+[Unit]
+Description=Check that the screen works with the graphics driver
+After=d2s-gpu.service greetd.service
+
+[Service]
+ExecStart=/usr/local/sbin/d2s-gpu watch
+
+[Install]
+WantedBy=multi-user.target

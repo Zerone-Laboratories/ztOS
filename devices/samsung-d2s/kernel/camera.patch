@@ -1,0 +1,200 @@
+--- a/drivers/media/platform/samsung/exynos9820-camera/exynos9820-csis.c
++++ b/drivers/media/platform/samsung/exynos9820-camera/exynos9820-csis.c
+@@ -411,7 +411,8 @@
+ 	 */
+ 	if (pdaf_vc1 < 0 ? c->pdaf_vc1 : pdaf_vc1) {
+ 		writel(ISP_QUAD_PIXEL | (MIPI_DT_RAW10 << 2) | 1, c->regs + CSIS_ISP_CONFIG_CH1);
+-		writel(((height / 4) << 16) | width, c->regs + CSIS_ISP_RESOL_CH1);
++		/* an even number: 566 for 2268 lines, as in Samsung's table */
++		writel(((height / 8 * 2) << 16) | width, c->regs + CSIS_ISP_RESOL_CH1);
+ 	}
+ 
+ 	writel(readl(c->regs + CSIS_INT_SRC0), c->regs + CSIS_INT_SRC0);
+--- a/drivers/media/platform/samsung/exynos9820-camera/s10-cis-clock.c
++++ b/drivers/media/platform/samsung/exynos9820-camera/s10-cis-clock.c
+@@ -87,7 +87,8 @@
+ 	if (!res || res->start < 0x1a243008 || res->start > 0x1a243018 ||
+ 	    res->start & 3 || resource_size(res) != 4 ||
+ 	    (!of_machine_is_compatible("samsung,beyond1lte") &&
+-	     !of_machine_is_compatible("samsung,beyond2lte")))
++	     !of_machine_is_compatible("samsung,beyond2lte") &&
++	     !of_machine_is_compatible("samsung,d2s")))
+ 		return -EINVAL;
+ 	init.name = devm_kasprintf(&pdev->dev, GFP_KERNEL, "s10-cis%u-output",
+ 				   (unsigned int)(res->start - 0x1a243008) / 4);
+--- a/drivers/media/platform/samsung/exynos9820-camera/s10-isppre-clock.c
++++ b/drivers/media/platform/samsung/exynos9820-camera/s10-isppre-clock.c
+@@ -117,7 +117,8 @@
+ 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+ 	if (!res || res->start != 0x17000000 || resource_size(res) != 0x8000 ||
+ 	    (!of_machine_is_compatible("samsung,beyond1lte") &&
+-	     !of_machine_is_compatible("samsung,beyond2lte")))
++	     !of_machine_is_compatible("samsung,beyond2lte") &&
++	     !of_machine_is_compatible("samsung,d2s")))
+ 		return -ENODEV;
+ 	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
+ 	data = devm_kzalloc(dev, struct_size(data, hws, 3 + S10_NUM_QCH), GFP_KERNEL);
+--- a/drivers/media/platform/samsung/exynos9820-camera/s10-s2mpb02.c
++++ b/drivers/media/platform/samsung/exynos9820-camera/s10-s2mpb02.c
+@@ -558,7 +558,8 @@
+ 
+ 	if (client->addr != 0x59 ||
+ 	    (!of_machine_is_compatible("samsung,beyond1lte") &&
+-	     !of_machine_is_compatible("samsung,beyond2lte")))
++	     !of_machine_is_compatible("samsung,beyond2lte") &&
++	     !of_machine_is_compatible("samsung,d2s")))
+ 		return -ENODEV;
+ 
+ 	pb02 = devm_kzalloc(dev, sizeof(*pb02), GFP_KERNEL);
+--- a/drivers/media/platform/samsung/exynos9820-camera/s10-s2mpb03.c
++++ b/drivers/media/platform/samsung/exynos9820-camera/s10-s2mpb03.c
+@@ -216,7 +216,8 @@
+ 
+ 	if (client->addr != 0x56 ||
+ 	    (!of_machine_is_compatible("samsung,beyond1lte") &&
+-	     !of_machine_is_compatible("samsung,beyond2lte")))
++	     !of_machine_is_compatible("samsung,beyond2lte") &&
++	     !of_machine_is_compatible("samsung,d2s")))
+ 		return -ENODEV;
+ 
+ 	if (regulators) {
+--- a/drivers/media/platform/samsung/exynos9820-camera/s5k-cis.c
++++ b/drivers/media/platform/samsung/exynos9820-camera/s5k-cis.c
+@@ -79,6 +79,7 @@
+ 	u8 data_lanes;
+ 	u16 model_id;		/* 0: not known yet, only logged */
+ 	u16 revision;		/* 0: not known yet, only logged */
++	u16 revision2;		/* another one the same tables are for, or 0 */
+ 	u32 native_width, native_height;
+ 	u32 mbus_code;
+ 	u8 orientation;		/* image_orientation (0x0101): bit 0 H, bit 1 V flip */
+@@ -141,6 +142,9 @@
+ 	     0, 0, 4608, 3456),
+ 	MODE(2304, 1728, 5088, 1832, 559619048, 1027000000,
+ 	     0, 0, 4608, 3456),
++	/* 112 fps */
++	MODE(1152, 864, 5088, 982, 559619048, 1027000000,
++	     0, 0, 4608, 3456),
+ };
+ 
+ /* pclk = 481 MHz, 1196 Mbit/s per lane */
+@@ -157,6 +161,9 @@
+ 	     164, 0, 3648, 2736),
+ 	MODE(1824, 1368, 18752, 1431, 806000000, 903500000,
+ 	     164, 0, 3648, 2736),
++	/* 240 fps, all of the width */
++	MODE(1984, 1120, 2704, 1251, 812200000, 903500000,
++	     0, 248, 3968, 2240),
+ };
+ 
+ /*
+@@ -167,11 +174,18 @@
+  * 4032x3024 runs at 1846 Mbit/s per lane (Samsung's 923 MHz MIPI variant, see the
+  * table generator), 2016x1512 at 1352 Mbit/s.
+  */
++#define S5K2L4_4K_LINK 1088750000
++
+ static const struct s5k_mode s5k2l4_modes[] = {
+ 	MODE(4032, 3024, 11392, 12640, 4321776000LL, 923000000,
+ 	     0, 0, 4032, 3024),
+ 	MODE(2016, 1512, 5696, 25280, 4321776000LL, 676000000,
+ 	     0, 0, 4032, 3024),
++	/* 240 and 60 fps, 16:9 */
++	MODE(2016, 1134, 3520, 5112, 4321776000LL, 923000000,
++	     0, 378, 4032, 2268),
++	MODE(4032, 2268, 14880, 4836, 4321776000LL, S5K2L4_4K_LINK,
++	     0, 378, 4032, 2268),
+ };
+ 
+ /* pclk = 278.2 MHz, 977 Mbit/s per lane on 2 data lanes */
+@@ -224,6 +238,7 @@
+ 	.has_page = true,
+ 	.data_lanes = 4,
+ 	.model_id = 0x30a1, .revision = 0xa101,
++	.revision2 = 0xa202,	/* Galaxy Note 10+: Samsung's rev_reg lists both */
+ 	.native_width = 3976, .native_height = 2736,
+ 	.mbus_code = S5K_MBUS_CODE,
+ 	.supplies = s5k3j1_supplies, .num_supplies = ARRAY_SIZE(s5k3j1_supplies),
+@@ -643,7 +658,8 @@
+ 	dev_info(&s->client->dev, "%s: model %#06x revision %#06x\n", m->name,
+ 		 model, revision);
+ 	if ((m->model_id && model != m->model_id) ||
+-	    (m->revision && revision != m->revision)) {
++	    (m->revision && revision != m->revision &&
++	     (!m->revision2 || revision != m->revision2))) {
+ 		dev_err(&s->client->dev,
+ 			"sensor %#06x/%#06x is not supported (need %#06x/%#06x)\n",
+ 			model, revision, m->model_id, m->revision);
+@@ -652,6 +668,14 @@
+ 	return 0;
+ }
+ 
++/* The Galaxy Note 10+ has its S5K2L4 the same way round as the 3P9: no flip */
++static u8 s5k_orientation(struct s5k *s)
++{
++	if (s->model->model_id == 0x20c4 && of_machine_is_compatible("samsung,d2s"))
++		return 0;
++	return s->model->orientation;
++}
++
+ static int s5k_enable_streams(struct v4l2_subdev *sd,
+ 			      struct v4l2_subdev_state *state, u32 pad,
+ 			      u64 streams_mask)
+@@ -700,9 +724,9 @@
+ 	if (m->has_page) {
+ 		ret = s5k_write16(s, S5K_REG_PAGE, 0x4000);
+ 		/* 16-bit write: mode_select (0x0100) and image_orientation (0x0101) */
+-		ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, 0x0100 | m->orientation);
++		ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, 0x0100 | s5k_orientation(s));
+ 	} else {
+-		ret = s5k_write(s, S5K_REG_ORIENTATION, m->orientation, 1);
++		ret = s5k_write(s, S5K_REG_ORIENTATION, s5k_orientation(s), 1);
+ 		ret = ret ?: s5k_write(s, S5K_REG_MODE_SELECT, 0x01, 1);
+ 	}
+ 	ret = ret ?: s5k_stream_wait(s, true);
+@@ -728,7 +752,7 @@
+ 
+ 	if (s->model->has_page) {
+ 		ret = s5k_write16(s, S5K_REG_PAGE, 0x4000);
+-		ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, s->model->orientation);
++		ret = ret ?: s5k_write16(s, S5K_REG_MODE_SELECT, s5k_orientation(s));
+ 	} else {
+ 		ret = s5k_write(s, S5K_REG_MODE_SELECT, 0x00, 1);
+ 	}
+@@ -926,6 +950,10 @@
+ 		goto out;
+ 	}
+ 	for (i = 0; i < n; i++) {
++		/* Samsung's rate for 4K on this phone; its first BOOT images do not list it */
++		if (s->link_freq_menu[i] == S5K2L4_4K_LINK &&
++		    of_machine_is_compatible("samsung,d2s"))
++			continue;
+ 		if (!(bitmap & BIT(i))) {
+ 			ret = dev_err_probe(dev, -EINVAL,
+ 					    "link frequency %lld Hz is not supported by endpoint\n",
+--- a/drivers/media/platform/samsung/exynos9820-camera/s5k-fw-manifest.h
++++ b/drivers/media/platform/samsung/exynos9820-camera/s5k-fw-manifest.h
+@@ -2,9 +2,9 @@
+ /* External sensor-data identities only; no register/program payload. */
+ #ifndef S10_S5K_FW_MANIFEST_H
+ #define S10_S5K_FW_MANIFEST_H
+-#define S5K2L4_FW_SHA256 "b9a47b96c8068aebd0d386c942a53f63c78a17218edb08969374dad395a61239"
+-#define S5K3J1_FW_SHA256 "ef8decfa6393ee9729d725e5fb2aa366391accde0d8bc24ac309041320c85c89"
++#define S5K2L4_FW_SHA256 "7ada4726fc3e1e23befe118e01a95db536f7904c748c95e0dcd668e4e0a5b5c1"
++#define S5K3J1_FW_SHA256 "8483d0664543a19f8f44714a4f462da6fec8bad893fef791fe8c34f19c1d5932"
+ #define S5K3M3_FW_SHA256 "d7241d42d337511c98c7bc51a1d2f5aa3ba9fea4c21f04242f83cb2dc9dc5134"
+-#define S5K3P9_FW_SHA256 "f56935e8759196c668a24cefb4fae101b1bfb12ba5b4dfecd48fd32d5da2a969"
++#define S5K3P9_FW_SHA256 "31110d4800c34d33913ea3d2805c21c6e84676b2df73f3755af0390ff427aa7d"
+ #define S5K4HA_FW_SHA256 "6748c778328938f2221e6c2ed869be800153f02f72fa40ef99bc31c31cf66deb"
+ #endif
+--- a/drivers/media/platform/samsung/exynos9820-camera/s5k-fw.h
++++ b/drivers/media/platform/samsung/exynos9820-camera/s5k-fw.h
+@@ -50,7 +50,7 @@
+ 	unsigned int tables;
+ 
+ 	if (!view || !p || size < S5K_FW_HEADER || size > S5K_FW_MAX_SIZE ||
+-	    modes < 1 || modes > 2 || (master != 0 && master != 1))
++	    modes < 1 || modes > 4 || (master != 0 && master != 1))
+ 		return -EINVAL;
+ 	tables = 1 + modes + master;
+ 	if (memcmp(p, "S10S5K1\0", 8) || s5k_fw_u16(p + 8) != 1 ||

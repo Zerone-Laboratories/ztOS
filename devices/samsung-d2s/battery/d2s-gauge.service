@@ -1,0 +1,14 @@
+[Unit]
+Description=The battery level (read only)
+After=local-fs.target
+Before=greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/usr/bin/test -e /usr/local/lib/d2s-gauge/%v/d2s-gauge.ko
+ExecStart=/usr/bin/insmod /usr/local/lib/d2s-gauge/%v/d2s-gauge.ko
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target
